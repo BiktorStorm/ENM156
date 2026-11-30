@@ -1,6 +1,7 @@
 import pandas as pd
 import datetime
 import json
+import sys
 from pathlib import Path
 
 #   In getDay(), use "48h" or "2w" as second argument to get different horizons
@@ -18,7 +19,9 @@ class schedule:
         self.isLoaded: bool = False
 
         if dataDirectory is None:
-            dataDirectory = Path(__file__).resolve().parent.parent / "testDataForOptim"
+            # PyInstaller unpacks bundled data to sys._MEIPASS
+            root = getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent)
+            dataDirectory = Path(root) / "testDataForOptim"
         self.dataDirectory = Path(dataDirectory)
 
     def importJsonFile(self, filePath: str | Path):
