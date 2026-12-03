@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Schedule optimizer</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="theme.js" defer></script>
+  <script src="powerChart.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <!-- Served by webGUI.py, the browser version of GUI.py -->
+  <header class="topbar">
+    <span class="mark"></span>
+    <h1>Schedule optimizer</h1>
+    <span id="company" class="company"></span>
+    <span class="spacer"></span>
+    <label>Horizon <select id="horizon"></select></label>
+    <label>Date <select id="date"></select></label>
+    <button type="button" id="settingsButton" class="header-button">Settings</button>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar">
+      <section class="card">
+        <div class="card-head"><h2>Machines</h2></div>
+        <div class="table-wrap machines">
+          <table>
+            <thead><tr><th>Name</th><th class="num">kW</th><th class="center">After hours</th></tr></thead>
+            <tbody id="machineRows"></tbody>
+          </table>
+        </div>
+        <form id="machineForm" autocomplete="off">
+          <label class="field"><span>Name</span><input id="machineName"></label>
+          <label class="field"><span>Power (kW)</span>
+            <input id="machineKW" type="number" step="any" min="0" inputmode="decimal"></label>
+          <div class="field">
+            <label class="check"><input type="checkbox" id="machineOutsideHours"> May run after hours</label>
+            <button type="button" class="info" data-info="afterHours" aria-label="About after hours">i</button>
+          </div>
+          <div class="buttons">
+            <button type="submit" class="accent">+&nbsp; Add machine</button>
+            <span class="spacer"></span>
+            <button type="button" id="removeMachine" class="danger">Remove</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>New process</h2>
+          <button type="button" class="info" data-info="newProcess" aria-label="About new processes">i</button>
+        </div>
+        <form id="processForm" autocomplete="off">
+          <label class="field"><span>Machine</span><select id="processMachine"></select></label>
+          <label class="field"><span>Start (HH:MM)</span><input id="processStart" value="08:00"></label>
+          <label class="field"><span>Quarters</span>
+            <input id="processDuration" type="number" min="1" max="96" step="1" value="4"></label>
+          <label class="field"><span>Due by</span><select id="processDeadline"></select></label>
+          <div class="buttons"><button type="submit" class="accent">+&nbsp; Add process</button></div>
+        </form>
+      </section>
+
+      <section class="card grow">
+        <div class="card-head">
+          <h2>Processes</h2>
+          <button type="button" class="info" data-info="processes" aria-label="About the process list">i</button>
+        </div>
+        <div class="table-wrap processes" id="processTable" tabindex="0">
+          <table>
+            <thead><tr><th>#</th><th>Machine</th><th>Time</th><th>Due</th><th>After</th></tr></thead>
+            <tbody id="processRows"></tbody>
+          </table>
+        </div>
+        <div class="buttons">
+          <button type="button" class="small" id="earlier">Earlier</button>
+          <button type="button" class="small" id="later">Later</button>
+          <span class="spacer"></span>
+          <button type="button" class="danger" id="removeProcess">Remove</button>
+        </div>
+        <div class="buttons tight">
+          <button type="button" id="editDependencies">Depends on…</button>
+          <button type="button" id="editDeadline">Deadline…</button>
+        </div>
+      </section>
+    </aside>
+
+    <main>
+      <section class="card tools">
+        <div class="tool-row">
+          <span class="label">Max cap. (kW)</span>
+          <input id="maxCap" class="short" type="number" step="any" min="0" inputmode="decimal">
+          <button type="button" id="setMaxCap">Set</button>
+          <span class="spacer"></span>
+          <span class="label">Max shift (quarters)</span>
+          <input id="optimFlex" class="tiny" type="number" min="0" max="96" step="1">
+          <button type="button" class="info" data-info="maxShift" aria-label="About max shift">i</button>
+          <button type="button" id="optimize" class="accent">Optimize day</button>
+        </div>
+        <div class="tool-row">
+          <span class="label">Working hours</span>
+          <input id="workStart" class="time" placeholder="HH:MM">
+          <span class="label">–</span>
+          <input id="workEnd" class="time" placeholder="HH:MM">
+          <span class="label gap">Lunch</span>
+          <input id="lunchStart" class="time" placeholder="HH:MM">
+          <span class="label">–</span>
+          <input id="lunchEnd" class="time" placeholder="HH:MM">
+          <button type="button" id="setHours">Set</button>
+          <button type="button" class="info" data-info="hours" aria-label="About working hours">i</button>
+        </div>
+      </section>
+
+      <section class="proposal" id="proposalBar" hidden>
+        <span id="proposalText"></span>
+        <span class="spacer"></span>
+        <button type="button" id="accept" class="success">Accept</button>
+        <button type="button" id="reject" class="soft">Reject</button>
+      </section>
+
+      <section class="stats" id="stats"></section>
+
+      <section class="card chart">
+        <div class="card-head">
+          <h2>Power over the day</h2>
+          <button type="button" class="info" data-info="chart" aria-label="About the chart">i</button>
+        </div>
+        <div class="chart-area"><canvas id="chart"></canvas></div>
+      </section>
+      <div class="cursor-text" id="cursorText">Hover the chart to inspect a quarter</div>
+    </main>
+  </div>
+
+  <footer class="status" id="status">Loading…</footer>
+
+  <dialog id="dialog"></dialog>
+  <div class="info-popup" id="infoPopup" hidden></div>
+  <div class="menu" id="menu" hidden></div>
+  <div class="toast" id="toast" hidden></div>
+</body>
+</html>

@@ -1326,4 +1326,4 @@ class SettingsDialog(Dialog):
 
 
 if __name__ == "__main__":
-    App(GUIinstance("ABB")).mainloop()
+    App(GUIinstance("Företag AB")).mainloop()
