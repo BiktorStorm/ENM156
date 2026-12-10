@@ -10,7 +10,7 @@
   <script src="app.js" defer></script>
 </head>
 <body>
-  <!-- Served by webGUI.py, the browser version of GUI.py -->
+  <!-- Served by webGUI.py, the browser version of GUI.py. login.html comes first. -->
   <header class="topbar">
     <span class="mark"></span>
     <h1>Schedule optimizer</h1>
@@ -19,12 +19,37 @@
     <label>Horizon <select id="horizon"></select></label>
     <label>Date <select id="date"></select></label>
     <button type="button" id="settingsButton" class="header-button">Settings</button>
+    <button type="button" id="logoutButton" class="header-button" title="Log out to switch company">Log out</button>
   </header>
 
   <div class="layout">
     <aside class="sidebar" id="sidebar">
-      <section class="card">
-        <div class="card-head"><h2>Machines</h2></div>
+      <section class="card foldable">
+        <div class="card-head">
+          <h2><button type="button" class="fold" aria-expanded="true" aria-controls="body-hours"><span class="chev" aria-hidden="true"></span><span class="fold-title">Working hours</span><span class="summary" id="summary-hours"></span></button></h2>
+          <button type="button" class="info" data-info="hours" aria-label="About working hours">i</button>
+        </div>
+        <div class="card-body" id="body-hours">
+        <div class="field">
+          <span>Open</span>
+          <input id="workStart" class="time" placeholder="HH:MM" aria-label="Working hours start">
+          <span class="dash">–</span>
+          <input id="workEnd" class="time" placeholder="HH:MM" aria-label="Working hours end">
+        </div>
+        <div class="field">
+          <span>Lunch</span>
+          <input id="lunchStart" class="time" placeholder="HH:MM" aria-label="Lunch start">
+          <span class="dash">–</span>
+          <input id="lunchEnd" class="time" placeholder="HH:MM" aria-label="Lunch end">
+          <span class="spacer"></span>
+          <button type="button" id="setHours">Set</button>
+        </div>
+        </div>
+      </section>
+
+      <section class="card foldable">
+        <div class="card-head"><h2><button type="button" class="fold" aria-expanded="true" aria-controls="body-machines"><span class="chev" aria-hidden="true"></span><span class="fold-title">Machines</span><span class="summary" id="summary-machines"></span></button></h2></div>
+        <div class="card-body" id="body-machines">
         <div class="table-wrap machines">
           <table>
             <thead><tr><th>Name</th><th class="num">kW</th><th class="center">After hours</th></tr></thead>
@@ -42,47 +67,69 @@
           <div class="buttons">
             <button type="submit" class="accent">+&nbsp; Add machine</button>
             <span class="spacer"></span>
+            <button type="button" id="editMachine">Edit…</button>
             <button type="button" id="removeMachine" class="danger">Remove</button>
           </div>
         </form>
+        </div>
       </section>
 
-      <section class="card">
+      <section class="card foldable">
         <div class="card-head">
-          <h2>New process</h2>
+          <h2><button type="button" class="fold" aria-expanded="true" aria-controls="body-newProcess"><span class="chev" aria-hidden="true"></span><span class="fold-title">New process</span><span class="summary" id="summary-newProcess"></span></button></h2>
           <button type="button" class="info" data-info="newProcess" aria-label="About new processes">i</button>
         </div>
+        <div class="card-body" id="body-newProcess">
         <form id="processForm" autocomplete="off">
-          <label class="field"><span>Machine</span><select id="processMachine"></select></label>
-          <label class="field"><span>Start (HH:MM)</span><input id="processStart" value="08:00"></label>
-          <label class="field"><span>Quarters</span>
-            <input id="processDuration" type="number" min="1" max="96" step="1" value="4"></label>
-          <label class="field"><span>Due by</span><select id="processDeadline"></select></label>
-          <div class="buttons"><button type="submit" class="accent">+&nbsp; Add process</button></div>
+          <label class="field"><span>Name</span><input id="processName"></label>
+          <div class="field top">
+            <span>Machines</span>
+            <div class="steps">
+              <div id="stepRows"></div>
+              <button type="button" id="addStep" class="small">+&nbsp; Another machine</button>
+            </div>
+          </div>
+          <label class="field"><span>Due by</span>
+            <input id="processDeadline" class="time" placeholder="HH:MM">
+            <span class="hint">optional</span></label>
+          <label class="field"><span>Max shift</span>
+            <input id="processFlex" class="tiny" type="number" min="0" max="96" step="1">
+            <span class="hint" id="processFlexHint">quarters, empty: general</span></label>
+          <div class="buttons"><button type="submit" class="accent">+&nbsp; Create process</button></div>
         </form>
+        </div>
       </section>
 
-      <section class="card grow">
+      <section class="card grow foldable">
         <div class="card-head">
-          <h2>Processes</h2>
+          <h2><button type="button" class="fold" aria-expanded="true" aria-controls="body-processes"><span class="chev" aria-hidden="true"></span><span class="fold-title">Processes</span><span class="summary" id="summary-processes"></span></button></h2>
           <button type="button" class="info" data-info="processes" aria-label="About the process list">i</button>
         </div>
+        <div class="card-body" id="body-processes">
+        <div class="list-head">Your processes <span class="count" id="processCount"></span></div>
+        <ul class="process-list" id="processList"></ul>
+        <div class="list-head">In the schedule <span class="count" id="scheduledCount"></span></div>
         <div class="table-wrap processes" id="processTable" tabindex="0">
           <table>
-            <thead><tr><th>#</th><th>Machine</th><th>Time</th><th>Due</th><th>After</th></tr></thead>
+            <thead><tr><th>Process</th><th>Time</th><th class="num">Cost</th><th>Due</th>
+              <th class="remove"><span class="sr-only">Remove</span></th></tr></thead>
             <tbody id="processRows"></tbody>
           </table>
         </div>
         <div class="buttons">
-          <button type="button" class="small" id="earlier">Earlier</button>
-          <button type="button" class="small" id="later">Later</button>
+          <button type="button" class="small" id="earlier">−&nbsp;15 min</button>
+          <button type="button" class="small" id="later">+&nbsp;15 min</button>
           <span class="spacer"></span>
-          <button type="button" class="danger" id="removeProcess">Remove</button>
+          <button type="button" id="editRun">Edit…</button>
+          <button type="button" id="editDependencies">Waits for…</button>
         </div>
-        <div class="buttons tight">
-          <button type="button" id="editDependencies">Depends on…</button>
-          <button type="button" id="editDeadline">Deadline…</button>
         </div>
+      </section>
+
+      <section class="credits" aria-label="Credits">
+        <p>Developed in collaboration with <strong>Innovatum</strong> and <strong>Chalmers</strong></p>
+        <p class="names">Arvid&nbsp;Freeman · Erik&nbsp;Lång · Josef&nbsp;Karlsson · Linus&nbsp;Karlsson ·
+          Oskar&nbsp;Heijkenskjöld · Viktor&nbsp;Storm · Zack&nbsp;Otterström</p>
       </section>
     </aside>
 
@@ -93,22 +140,10 @@
           <input id="maxCap" class="short" type="number" step="any" min="0" inputmode="decimal">
           <button type="button" id="setMaxCap">Set</button>
           <span class="spacer"></span>
-          <span class="label">Max shift (quarters)</span>
+          <span class="label">General max shift (quarters)</span>
           <input id="optimFlex" class="tiny" type="number" min="0" max="96" step="1">
           <button type="button" class="info" data-info="maxShift" aria-label="About max shift">i</button>
           <button type="button" id="optimize" class="accent">Optimize day</button>
-        </div>
-        <div class="tool-row">
-          <span class="label">Working hours</span>
-          <input id="workStart" class="time" placeholder="HH:MM">
-          <span class="label">–</span>
-          <input id="workEnd" class="time" placeholder="HH:MM">
-          <span class="label gap">Lunch</span>
-          <input id="lunchStart" class="time" placeholder="HH:MM">
-          <span class="label">–</span>
-          <input id="lunchEnd" class="time" placeholder="HH:MM">
-          <button type="button" id="setHours">Set</button>
-          <button type="button" class="info" data-info="hours" aria-label="About working hours">i</button>
         </div>
       </section>
 
@@ -126,7 +161,11 @@
           <h2>Power over the day</h2>
           <button type="button" class="info" data-info="chart" aria-label="About the chart">i</button>
         </div>
-        <div class="chart-area"><canvas id="chart"></canvas></div>
+        <div class="chart-area">
+          <canvas id="chart"></canvas>
+          <button type="button" id="chartRemove" class="chart-remove" hidden
+                  aria-label="Take the selected process out of the schedule">−</button>
+        </div>
       </section>
       <div class="cursor-text" id="cursorText">Hover the chart to inspect a quarter</div>
     </main>

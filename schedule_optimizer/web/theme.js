@@ -46,6 +46,7 @@ const LIGHT = {
   tooltipBg: "#172033",
   tooltipFg: "#ffffff",
   ghostBase: "#000000",     // ghost outlines are the machine colour blended towards this
+  price: "#334155",         // price line and its axis
 };
 
 const DARK = {
@@ -82,6 +83,7 @@ const DARK = {
   tooltipBg: "#e6e9f2",
   tooltipFg: "#0d1117",
   ghostBase: "#ffffff",
+  price: "#cbd5e1",
 };
 
 const APPEARANCES = [["light", "Light"], ["dark", "Dark"], ["system", "Match system"]];

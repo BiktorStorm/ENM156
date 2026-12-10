@@ -1,6 +1,12 @@
 import machine
 import timeUtils
 
+# One run of one machine: what the schedule places and the optimiser moves.
+#
+# The user works with named processes (processGroup.processGroup) that hold
+# one or more of these, one per machine step. A process made without a
+# group is a single machine run, as in the tests.
+
 class process:
     def __init__ (self, machine: machine.machine, duration: int,
                   deadline: int | None = None):
@@ -13,6 +19,29 @@ class process:
         # 96 = 24:00). None means no deadline.
         self.deadline: int | None = None
         self.setDeadline(deadline)
+        # How many quarters the optimiser may move it, None for the
+        # company's general max shift (company.maxOptimFlex)
+        self.optimFlex: int | None = None
+        # The named process this is a step of, set by processGroup
+        self.group = None
+
+    def getLabel(self) -> str:
+        """How messages name it: the machine, or the process it belongs to."""
+        if self.group is None:
+            return self.machine.name
+        if len(self.group.steps) == 1:
+            return self.group.name
+        return f"{self.group.name} ({self.machine.name})"
+
+    def setOptimFlex(self, quarters: int | None):
+        if quarters is not None:
+            if (not isinstance(quarters, int) or isinstance(quarters, bool)
+                    or quarters < 0):
+                raise ValueError("Max shift must be zero or more quarters")
+        self.optimFlex = quarters
+
+    def getOptimFlex(self, default: int) -> int:
+        return default if self.optimFlex is None else self.optimFlex
 
     def getDurationQuarter (self):
         return self.duration
@@ -24,7 +53,7 @@ class process:
         self.duration = time
 
     def getKWh(self):
-        return (self.duration / 60) * self.machine.getKW()
+        return self.duration * timeUtils.HOURS_PER_QUARTER * self.machine.getKW()
 
     # --------------------------- Deadline ---------------------------- #
 

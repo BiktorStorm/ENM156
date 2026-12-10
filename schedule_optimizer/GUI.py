@@ -95,6 +95,26 @@ def peakChangeText(reductionKW: float, proposed: bool) -> tuple[str, str]:
     return "No peak reduction", "StatName.TLabel"
 
 
+def formatCost(amount: float, currency: str) -> str:
+    """12.35 SEK, or 12 346 SEK from 1 000 up (no decimals, a space
+    between thousands)."""
+    if abs(amount) >= 1000:
+        return f"{amount:,.0f} {currency}".replace(",", " ")
+    return f"{amount:.2f} {currency}"
+
+
+def costChangeText(saving: float, currency: str, proposed: bool) -> tuple[str, str]:
+    """Like peakChangeText for the cost (saving = current cost - optimised
+    cost): a saving that shows as at least 0.01 is green, a higher cost red."""
+    shown = float(f"{saving:.2f}")
+    when = "proposed" if proposed else "optimised"
+    if shown > 0:
+        return f"−{formatCost(shown, currency)} {when}", "Gain.TLabel"
+    if shown < 0:
+        return f"+{formatCost(-shown, currency)} {when}", "Loss.TLabel"
+    return "No cost change", "StatName.TLabel"
+
+
 def deadlineChoices(firstEnd: int = 1) -> list[str]:
     """The Due by list: 'No deadline' and every quarter from firstEnd
     (the earliest possible end) to 24:00."""
@@ -539,10 +559,10 @@ class App(tk.Tk):
         editRow = ttk.Frame(box, style="Flat.TFrame")
         editRow.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
         # Earlier/Later move the selected process 15 min
-        ttk.Button(editRow, text="Earlier", style="Small.TButton",
+        ttk.Button(editRow, text="- 15 min", style="Small.TButton",
                    command=lambda: self.run(lambda: self.nudgeSelectedProcess(-1))
                    ).pack(side=tk.LEFT)
-        ttk.Button(editRow, text="Later", style="Small.TButton",
+        ttk.Button(editRow, text="+ 15 min", style="Small.TButton",
                    command=lambda: self.run(lambda: self.nudgeSelectedProcess(1))
                    ).pack(side=tk.LEFT, padx=(4, 0))
         ttk.Button(editRow, text="Remove", style="Danger.TButton",

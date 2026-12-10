@@ -6,17 +6,33 @@
 // process is stacked on top of it. Hovering shows a crosshair with time,
 // power and the process under the mouse.
 //
+// Every block is one machine step of a run of a process (block.groupId is
+// the run, block.processName its name). Selecting a block selects its whole
+// run: all its steps get an outline.
+//
 // Mouse:
 //   click empty space   -> onClick(quarter)
-//   click a process     -> onSelect(processId)
-//   drag a process      -> onMove(processId, newStartIndex), snapped to quarters
-//   right-click process -> onMenu(block, clientX, clientY), the app shows "Remove"
+//   click a process     -> onSelect(groupId)
+//   drag a step         -> onMove(blockId, newStartIndex), snapped to quarters
+//   right-click a step  -> onMenu(block, clientX, clientY), the app shows a menu
+//   drop a process from the list (HTML drag and drop)
+//                       -> onDropHover(quarter or null) while over the chart,
+//                          onDrop(quarter) when it is let go
+// After every repaint onDrawn(anchor) gets the top right corner {x, y} of the
+// selected run (null while nothing is selected or something is moving), where
+// the app puts its remove button.
+//
+// Moving things glide: a dragged step and the preview of a process held over
+// the chart ease to the quarter they snap to instead of jumping, and a small
+// time chip at the top of the plot says where they would start.
 //
 // A dragged process only snaps to valid starts (block.allowedStarts: inside
 // the working hours, by the deadline, after its dependencies and while the
 // machine is free); the time its dependencies rule out is shaded. The
 // selected process gets arrows from the processes it waits for and a dashed
 // "Due" line at its deadline.
+//
+// With prices for the day a line shows the price per kWh on the right axis.
 //
 // Optimisation proposal: ghosts are the processes the proposal would move,
 // drawn as dashed outlines at their proposed position. Those processes are
@@ -27,6 +43,7 @@ const QUARTERS_PER_DAY = 96;
 const CHART_FONT = `12px ${FONT_FAMILY}`;
 const CHART_FONT_BOLD = `600 12px ${FONT_FAMILY}`;
 const TOOLTIP_LINE = 16;
+const PRICE_AXIS = 58;         // room for the price axis on the right
 
 function quarterToLabel(index) {
   const minutes = index * 15;
@@ -56,6 +73,21 @@ function formatG(value) {
   return String(Number(Number(value).toPrecision(6)));
 }
 
+/** "12.35 SEK", or "12 346 SEK" from 1 000 up, like formatCost in GUI.py. */
+function formatCost(amount, currency) {
+  if (Math.abs(amount) >= 1000) {
+    const rounded = Math.round(amount);
+    return `${String(rounded).replace(/\B(?=(\d{3})+(?!\d))/g, " ")} ${currency}`;
+  }
+  return `${amount.toFixed(2)} ${currency}`;
+}
+
+/** Dark or light text, whichever reads better on the colour. */
+function textOn(color) {
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16) / 255);
+  return 0.299 * r + 0.587 * g + 0.114 * b > 0.62 ? "#172033" : "#ffffff";
+}
+
 class PowerChart {
 
   static MARGIN = { left: 64, right: 16, top: 44, bottom: 34 };
@@ -74,22 +106,30 @@ class PowerChart {
     this.rows = [];
     this.blocks = [];
     this.maxCap = null;
-    this.preview = null;
+    this.previews = [];         // blocks of a process about to be added
     this.colorFor = () => "#2f6fde";
     this.hours = null;
     this.ghosts = [];
+    this.currency = "SEK";
+    this.hasPrices = false;
+    this.priceMax = 1;
+    this.priceStep = 1;
 
-    this.selectedId = null;
-    this.hoverId = null;
+    this.selectedId = null;     // groupId of the selected process
+    this.hoverId = null;        // id of the block under the mouse
     this.hoverQuarter = null;
     this.mouse = null;          // {x, y} while the mouse is over the chart
     this.drag = null;           // state while a process is dragged
     this.pendingMove = null;    // a dropped process, until the server answers
+    this.slide = null;          // {key, x}: where a moving thing is drawn, see moving()
+    this.previewFade = 0;       // 0..1, the preview fades in
 
     // segments[quarter] = [[bottomKW, topKW, block], ...] for processes,
     // ghostSegments the same for the optimisation proposal
     this.segments = [];
     this.ghostSegments = [];
+    this.previewSegments = [];
+    this.dropQuarter = null;    // quarter a process from the list is held over
     this.stackTop = [];
     this.yMax = 1;
     this.step = 1;
@@ -107,21 +147,37 @@ class PowerChart {
     // On the window, so a drag keeps working outside the chart
     window.addEventListener("mousemove", e => this.handleDrag(e));
     window.addEventListener("mouseup", () => this.handleRelease());
+    // A process dragged in from the process list
+    canvas.addEventListener("dragover", e => this.handleDropHover(e));
+    canvas.addEventListener("dragleave", () => this.handleDropLeave());
+    canvas.addEventListener("drop", e => this.handleDrop(e));
   }
 
   // ------------------------------ Data ------------------------------ //
 
   /** rows: combined profile, blocks: process blocks,
-   *  preview: {name, kW, startIndex, endIndex} or null,
+   *  previews: [{name, kW, startIndex, endIndex}, ...] of a process about
+   *      to be added, may be empty,
    *  hours: working hours from GUIinstance.getWorkingHours() or null,
-   *  ghosts: blocks of the optimisation proposal (same ids as blocks). */
-  setData({ rows, blocks, maxCap, preview, colorFor, hours, ghosts }) {
-    Object.assign(this, { rows, blocks, maxCap, preview, colorFor, hours });
+   *  ghosts: blocks of the optimisation proposal (same ids as blocks),
+   *  currency: of the prices in rows (row.priceKWh). */
+  setData({ rows, blocks, maxCap, previews, colorFor, hours, ghosts, currency }) {
+    Object.assign(this, { rows, blocks, maxCap, colorFor, hours });
+    this.previews = previews || [];
+    this.currency = currency || "SEK";
     this.ghosts = [...(ghosts || [])].sort((a, b) => a.startIndex - b.startIndex);
     this.drag = null;
     this.pendingMove = null;
-    if (!blocks.some(b => b.id === this.selectedId)) this.selectedId = null;
+    if (!blocks.some(b => b.groupId === this.selectedId)) this.selectedId = null;
     if (!blocks.some(b => b.id === this.hoverId)) this.hoverId = null;
+    this.layout();
+    this.requestDraw();
+  }
+
+  /** Shows (or with [] hides) the blocks of a process about to be added. */
+  setPreviews(previews) {
+    if (!this.previews.length) this.previewFade = 0;
+    this.previews = previews || [];
     this.layout();
     this.requestDraw();
   }
@@ -131,11 +187,17 @@ class PowerChart {
     this.requestDraw();
   }
 
-  setSelected(processId) {
-    if (processId !== this.selectedId) {
-      this.selectedId = processId;
+  /** Selects a named process (groupId), null for none. */
+  setSelected(groupId) {
+    if (groupId !== this.selectedId) {
+      this.selectedId = groupId;
       this.requestDraw();
     }
+  }
+
+  selectedBlocks() {
+    if (this.selectedId === null) return [];
+    return this.displayBlocks().filter(b => b.groupId === this.selectedId);
   }
 
   /** The blocks to draw, with a dragged (or just dropped) one at its new position. */
@@ -183,10 +245,11 @@ class PowerChart {
     }
 
     const previewTop = [...stackTop];
-    if (this.preview) {
-      for (let q = this.preview.startIndex;
-           q < Math.min(this.preview.endIndex, rows.length); q++) {
-        previewTop[q] += this.preview.kW;
+    this.previewSegments = rows.map(() => []);
+    for (const preview of this.previews) {
+      for (let q = preview.startIndex; q < Math.min(preview.endIndex, rows.length); q++) {
+        this.previewSegments[q].push([previewTop[q], previewTop[q] + preview.kW, preview]);
+        previewTop[q] += preview.kW;
       }
     }
     this.stackTop = stackTop;
@@ -194,13 +257,29 @@ class PowerChart {
     const highest = Math.max(...previewTop, ...ghostTop, this.maxCap || 0);
     this.step = niceStep(highest * 1.1 || 1);
     this.yMax = Math.ceil(highest * 1.1 / this.step) * this.step || this.step;
+
+    // Price axis on the right, from 0 (or the lowest price if negative)
+    const prices = rows.map(r => r.priceKWh).filter(p => p !== null && p !== undefined);
+    this.hasPrices = prices.length === rows.length;
+    if (this.hasPrices) {
+      const top = Math.max(...prices, 0.01);
+      this.priceStep = niceStep(top * 1.1, 5);
+      this.priceMax = Math.ceil(top * 1.1 / this.priceStep) * this.priceStep;
+      this.priceMin = Math.min(0, Math.floor(Math.min(...prices) / this.priceStep) * this.priceStep);
+    }
   }
 
   // -------------------------- Coordinates --------------------------- //
 
   plotBox() {
     const m = PowerChart.MARGIN;
-    return [m.left, m.top, this.width - m.right, this.height - m.bottom];
+    const right = this.hasPrices ? PRICE_AXIS : m.right;
+    return [m.left, m.top, this.width - right, this.height - m.bottom];
+  }
+
+  yOfPrice(price) {
+    const [, top, , bottom] = this.plotBox();
+    return bottom - (bottom - top) * (price - this.priceMin) / (this.priceMax - this.priceMin);
   }
 
   xOf(quarter) {
@@ -265,20 +344,126 @@ class PowerChart {
                 { color: this.c.muted, align: "center" });
       return;
     }
+    const moving = this.moving();
+    this.offset = moving ? this.slideOffset(moving) : 0;
+    this.movingBlockId = moving ? moving.blockId : null;
     this.drawClosedTime(top, bottom);
     this.drawBlockedTime(top, bottom);
     this.drawOverCapacity(top, bottom);
     this.drawGrid(left, right);
     this.drawBars();
+    this.drawLabels();
     this.drawOutlines();
     this.drawGhosts();
     this.drawPreview();
+    this.drawPrice(right);
     this.drawDeadline(top, bottom);
     this.drawDependencyArrows();
     this.drawCapacity(left, right);
     this.drawXAxis(bottom);
     this.drawLegend(left, top);
     this.drawCursor();
+    if (moving) this.drawTimeChip(moving, top, bottom);
+    this.advanceSlide(moving);
+    if (this.handlers.onDrawn) this.handlers.onDrawn(moving ? null : this.selectionAnchor());
+  }
+
+  // ------------------------- Gliding moves -------------------------- //
+  // What moves (a dragged step, a step waiting for the server, the
+  // preview of a process held over the chart) is drawn at slide.x and
+  // eases a bit closer to where it snaps every frame.
+
+  /** {key, quarter, end, blockId, note} of what is moving, or null. */
+  moving() {
+    const move = this.drag ? { id: this.drag.id, start: this.drag.newStart } : this.pendingMove;
+    if (move) {
+      const block = this.blockById(move.id);
+      if (!block) return null;
+      return { key: `block${move.id}`, quarter: move.start, end: block.endIndex,
+               blockId: move.id, note: this.drag ? this.dragNote() : "" };
+    }
+    if (this.previews.length) {
+      return { key: "preview", quarter: Math.min(...this.previews.map(p => p.startIndex)),
+               end: Math.max(...this.previews.map(p => p.endIndex)), blockId: null, note: "" };
+    }
+    return null;
+  }
+
+  /** How far (px) from its snapped place the moving thing is drawn now. */
+  slideOffset(moving) {
+    const target = this.xOf(moving.quarter);
+    if (!this.slide || this.slide.key !== moving.key) this.slide = { key: moving.key, x: target };
+    return this.slide.x - target;
+  }
+
+  advanceSlide(moving) {
+    if (!moving) {
+      this.slide = null;
+      return;
+    }
+    const target = this.xOf(moving.quarter);
+    const gap = target - this.slide.x;
+    let busy = false;
+    if (Math.abs(gap) > 0.5) {
+      this.slide.x += gap * 0.35;
+      busy = true;
+    } else {
+      this.slide.x = target;
+    }
+    if (moving.key === "preview" && this.previewFade < 1) {
+      this.previewFade = Math.min(1, this.previewFade + 0.2);
+      busy = true;
+    }
+    if (busy) this.requestDraw();
+  }
+
+  /** Runs draw(fn) shifted by the slide when blockId is the moving step. */
+  shifted(blockId, fn) {
+    if (blockId === null || blockId !== this.movingBlockId || !this.offset) {
+      fn();
+      return;
+    }
+    this.ctx.save();
+    this.ctx.translate(this.offset, 0);
+    fn();
+    this.ctx.restore();
+  }
+
+  /** A small chip at the top of the plot with where the moving thing would run. */
+  drawTimeChip(moving, top, bottom) {
+    const ctx = this.ctx;
+    const x = this.xOf(moving.quarter) + this.offset;
+    ctx.save();
+    ctx.globalAlpha = 0.5;
+    this.line(x, top, x, bottom, this.c.accent, 1);
+    ctx.restore();
+    const label = `${quarterToLabel(moving.quarter)}–${quarterToLabel(moving.end)}` +
+                  (moving.note ? `  ·  ${moving.note}` : "");
+    const width = this.textWidth(label, CHART_FONT_BOLD) + 14;
+    const [left, , right] = this.plotBox();
+    const cx = Math.min(Math.max(x - width / 2, left), right - width);
+    ctx.fillStyle = this.c.accent;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(cx, top + 4, width, 20, 10);
+    else ctx.rect(cx, top + 4, width, 20);
+    ctx.fill();
+    this.text(label, cx + width / 2, top + 14,
+              { color: this.c.onAccent || "#ffffff", align: "center", font: CHART_FONT_BOLD });
+  }
+
+  /** Top right corner of the tallest part of the selected run, null if
+   *  none is in view. */
+  selectionAnchor() {
+    if (this.selectedId === null) return null;
+    let x = null, high = -Infinity;
+    this.segments.forEach((list, q) => {
+      for (const [, top, block] of list) {
+        if (block.groupId !== this.selectedId || top < high) continue;
+        high = top;
+        x = this.xOf(q + 1);
+      }
+    });
+    return x === null ? null : { x, y: this.yOf(high) };
   }
 
   text(value, x, y, { color = this.c.text, align = "left", baseline = "middle",
@@ -384,7 +569,7 @@ class PowerChart {
     for (const row of this.rows) this.bar(row.index, 0, row.areaKW, this.c.area);
     this.segments.forEach((segments, q) => {
       for (const [low, high, block] of segments) {
-        this.bar(q, low, high, this.colorFor(block.machine));
+        this.shifted(block.id, () => this.bar(q, low, high, this.colorFor(block.machine)));
       }
     });
   }
@@ -414,30 +599,40 @@ class PowerChart {
     ctx.closePath();
   }
 
-  /** Processes that break a rule get a red outline, the hovered one a light
-   *  one, the selected one and the processes it waits for a dark one. */
+  /** Steps that break a rule get a red outline, the hovered process a light
+   *  one, the selected process and the steps it waits for a dark one. */
   drawOutlines() {
     const styles = new Map();
     for (const block of this.blocks) {
       if (PowerChart.breaksARule(block)) styles.set(block.id, [this.c.danger, 2]);
     }
-    if (this.hoverId !== null) styles.set(this.hoverId, [this.c.muted, 1]);
-    if (this.selectedId !== null) {
-      const selected = this.blockById(this.selectedId);
-      for (const depId of (selected && selected.dependsOn) || []) {
-        styles.set(depId, [this.c.text, 1]);
+    const hovered = this.hoverId !== null ? this.blockById(this.hoverId) : null;
+    if (hovered) {
+      for (const block of this.blocks) {
+        const same = hovered.groupId === null ? block.id === hovered.id
+                                              : block.groupId === hovered.groupId;
+        if (same) styles.set(block.id, [this.c.muted, 1]);
       }
-      styles.set(this.selectedId, [this.c.text, 2]);
     }
+    const selected = this.selectedBlocks();
+    const own = new Set(selected.map(b => b.id));
+    for (const block of selected) {
+      for (const depId of block.dependsOn || []) {
+        if (!own.has(depId)) styles.set(depId, [this.c.text, 1]);
+      }
+    }
+    for (const id of own) styles.set(id, [this.c.text, 2]);
     const ctx = this.ctx;
     ctx.lineJoin = "round";
     for (const [blockId, [color, width]] of styles) {
       const spans = this.spans(this.segments, block => block.id === blockId);
       if (!spans.length) continue;
-      this.stackPath(spans, width / 2);
-      ctx.strokeStyle = color;
-      ctx.lineWidth = width;
-      ctx.stroke();
+      this.shifted(blockId, () => {
+        this.stackPath(spans, width / 2);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.stroke();
+      });
     }
   }
 
@@ -461,19 +656,88 @@ class PowerChart {
     }
   }
 
+  /** A process held over the chart: its steps as soft shapes on the stack. */
   drawPreview() {
-    const p = this.preview;
-    if (!p) return;
-    const color = blend(this.colorFor(p.name), 0.6, this.c.card);
-    for (let q = p.startIndex; q < Math.min(p.endIndex, this.rows.length); q++) {
-      this.bar(q, this.stackTop[q], this.stackTop[q] + p.kW, color);
+    if (!this.previews.length) return;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.translate(this.offset, 0);
+    ctx.lineJoin = "round";
+    for (const preview of this.previews) {
+      const spans = this.spans(this.previewSegments, item => item === preview);
+      if (!spans.length) continue;
+      const color = this.colorFor(preview.name);
+      this.stackPath(spans, 0.75);
+      ctx.globalAlpha = 0.45 * this.previewFade;
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.globalAlpha = this.previewFade;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
     }
+    ctx.restore();
+  }
+
+  /** The process name inside each step, where there is room for it. */
+  drawLabels() {
+    const ctx = this.ctx;
+    ctx.font = CHART_FONT_BOLD;
+    const quarterWidth = this.xOf(1) - this.xOf(0);
+    for (const block of this.displayBlocks()) {
+      const labels = block.stepCount > 1
+        ? [`${block.processName} · ${block.machine}`, block.processName]
+        : [block.processName];
+      const width = this.xOf(block.endIndex) - this.xOf(block.startIndex) - 6;
+      const text = labels.find(label => ctx.measureText(label).width <= width);
+      if (!text) continue;
+      // Only the quarters under the text have to be tall enough
+      const middle = (block.startIndex + block.endIndex) / 2;
+      const half = (ctx.measureText(text).width / quarterWidth) / 2 + 0.5;
+      let top = -Infinity, bottom = Infinity;
+      for (let q = Math.floor(middle - half); q < Math.ceil(middle + half); q++) {
+        for (const [lowKW, highKW, b] of this.segments[q] || []) {
+          if (b.id === block.id) {
+            top = Math.max(top, this.yOf(highKW));
+            bottom = Math.min(bottom, this.yOf(lowKW));
+          }
+        }
+      }
+      if (bottom - top < 15) continue;
+      this.shifted(block.id, () => this.text(text, this.xOf(middle), (top + bottom) / 2,
+        { color: textOn(this.colorFor(block.machine)), align: "center", font: CHART_FONT_BOLD }));
+    }
+  }
+
+  /** The price per kWh as a step line on its own axis on the right. */
+  drawPrice(right) {
+    if (!this.hasPrices) return;
+    const ctx = this.ctx;
+    // As many decimals as the step needs (0.25 -> 2), but at least one
+    const stepText = formatG(this.priceStep);
+    const decimals = Math.max(1, stepText.includes(".") ? stepText.split(".")[1].length : 0);
+    for (let i = 0; this.priceMin + i * this.priceStep <= this.priceMax + 1e-9; i++) {
+      const value = Number((this.priceMin + i * this.priceStep).toPrecision(12));
+      this.text(value.toFixed(decimals), right + 8,
+                this.yOfPrice(value), { color: this.c.price });
+    }
+    this.text(`${this.currency}/kWh`, right + 8, PowerChart.MARGIN.top - 8,
+              { color: this.c.price, baseline: "bottom" });
+    ctx.beginPath();
+    this.rows.forEach((row, q) => {
+      const y = this.yOfPrice(row.priceKWh);
+      if (q === 0) ctx.moveTo(this.xOf(0), y);
+      else ctx.lineTo(this.xOf(q), y);
+      ctx.lineTo(this.xOf(q + 1), y);
+    });
+    ctx.strokeStyle = this.c.price;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
   }
 
   /** Dashed line at the deadline of the selected (or dragged) process. */
   drawDeadline(top, bottom) {
-    const blockId = this.drag ? this.drag.id : this.selectedId;
-    const block = blockId !== null ? this.blockById(blockId) : null;
+    const block = this.drag ? this.blockById(this.drag.id) : this.selectedBlocks()[0];
     if (!block || block.deadlineIndex === null || block.deadlineIndex === undefined) return;
     const x = this.xOf(block.deadlineIndex);
     this.line(x, top, x, bottom, this.c.danger, 1.5, [6, 4]);
@@ -489,15 +753,21 @@ class PowerChart {
     return 0;
   }
 
-  /** Arrows from the end of each dependency to the selected process. */
+  /** Arrows from the end of each dependency to the steps of the selected
+   *  process (also between its own steps when they have an order, unless
+   *  one step starts right where the other ends). */
   drawDependencyArrows() {
-    const selected = this.selectedId !== null ? this.blockById(this.selectedId) : null;
-    if (!selected) return;
+    for (const selected of this.selectedBlocks()) this.drawArrowsTo(selected);
+  }
+
+  drawArrowsTo(selected) {
     const [, top] = this.plotBox();
     const ctx = this.ctx;
     for (const depId of selected.dependsOn || []) {
       const dep = this.blockById(depId);
       if (!dep) continue;
+      const sameProcess = dep.groupId !== null && dep.groupId === selected.groupId;
+      if (sameProcess && selected.startIndex === dep.endIndex) continue;
       const x0 = this.xOf(dep.endIndex) - 2;
       const y0 = this.yOf(this.blockTop(depId, dep.endIndex - 1));
       const x1 = this.xOf(selected.startIndex) + 2;
@@ -556,14 +826,16 @@ class PowerChart {
         items.push([block.machine, this.colorFor(block.machine)]);
       }
     }
-    if (this.preview) items.push(["Preview", blend(this.colorFor(this.preview.name), 0.6, this.c.card)]);
     if (this.ghosts.length) items.push(["Proposed", null]);
+    if (this.hasPrices) items.push(["Price", "line"]);
 
     const ctx = this.ctx;
     let x = left;
     const y = top - 24;
     for (const [label, color] of items) {
-      if (color === null) {   // ghost: dashed outline, no fill
+      if (color === "line") {   // the price line
+        this.line(x, y, x + 12, y, this.c.price, 2);
+      } else if (color === null) {   // ghost: dashed outline, no fill
         ctx.setLineDash([3, 2]);
         ctx.strokeStyle = this.c.text;
         ctx.lineWidth = 2;
@@ -615,7 +887,10 @@ class PowerChart {
       lines.push(`Runs at the same time as #${otherId + 1} on the same machine`);
     }
     const deps = (block.dependsOn || []).map(d => this.blockById(d)).filter(Boolean);
-    if (deps.length) lines.push("After " + deps.map(d => `#${d.id + 1} ${d.machine}`).join(", "));
+    if (deps.length) {
+      lines.push("After " + deps.map(d => d.groupId === block.groupId
+        ? d.machine : `${d.processName} (${d.machine})`).join(", "));
+    }
     return lines;
   }
 
@@ -657,10 +932,7 @@ class PowerChart {
   }
 
   drawCursor() {
-    if (this.drag) {
-      this.drawDragTooltip();
-      return;
-    }
+    if (this.drag || this.previews.length) return;   // the time chip says it all
     if (!this.mouse || this.hoverQuarter === null) return;
     const { x: ex, y: ey } = this.mouse;
     const quarter = this.hoverQuarter;
@@ -671,12 +943,23 @@ class PowerChart {
     this.line(left, ey, right, ey, this.c.text, 1, [2, 3]);
 
     const lines = [`${quarterToLabel(quarter)}–${quarterToLabel(quarter + 1)}   ${kW.toFixed(1)} kW`];
+    const row = this.rows[quarter];
+    if (this.hasPrices) {
+      lines.push(`Price ${row.priceKWh.toFixed(2)} ${this.currency}/kWh ` +
+                 `(spot ${row.spotKWh.toFixed(2)})`);
+    }
     if (!this.isWorking(quarter)) lines.push("Outside working hours");
     const hovered = this.blockAt(quarter, kW);
     const ghost = this.ghostAt(quarter, kW);
     if (hovered) {
-      lines.push(`#${hovered.id + 1} ${hovered.machine}  ·  ${formatG(hovered.kW)} kW  ·  ` +
-                 `${hovered.startTime}–${hovered.endTime}`);
+      const step = hovered.stepCount > 1 ? ` (step ${hovered.step + 1}/${hovered.stepCount})` : "";
+      lines.push(`${hovered.processName}${step}  ·  ${hovered.machine}  ·  ` +
+                 `${formatG(hovered.kW)} kW  ·  ${hovered.startTime}–${hovered.endTime}`);
+      if (hovered.cost !== null && hovered.cost !== undefined) {
+        lines.push(`Costs ${formatCost(hovered.cost, this.currency)} ` +
+                   `(energy ${formatCost(hovered.energyCost, this.currency)}, ` +
+                   `power fee ${formatCost(hovered.powerCost, this.currency)})`);
+      }
       lines.push(...this.blockNotes(hovered));
       const proposed = this.ghosts.find(g => g.id === hovered.id);
       if (proposed && proposed !== ghost) {
@@ -686,7 +969,7 @@ class PowerChart {
       lines.push(`Area forecast  ·  ${this.rows[quarter].areaKW.toFixed(1)} kW`);
     }
     if (ghost) {
-      lines.push(`Proposed: #${ghost.id + 1} ${ghost.machine}  ` +
+      lines.push(`Proposed: ${ghost.processName} (${ghost.machine})  ` +
                  `${ghost.fromStartTime}–${ghost.fromEndTime} → ${ghost.startTime}–${ghost.endTime}`);
     }
     this.drawTooltip(ex, ey, lines);
@@ -724,8 +1007,8 @@ class PowerChart {
       const ghost = quarter !== null ? this.ghostAt(quarter, this.kWAt(p.y)) : null;
       if (ghost) {
         // A ghost cannot be dragged, clicking it selects its process
-        this.setSelected(ghost.id);
-        if (this.handlers.onSelect) this.handlers.onSelect(ghost.id);
+        this.setSelected(ghost.groupId);
+        if (this.handlers.onSelect) this.handlers.onSelect(ghost.groupId);
       } else if (quarter !== null && this.handlers.onClick) {
         this.handlers.onClick(quarter);
       }
@@ -744,8 +1027,8 @@ class PowerChart {
       allowed: block.allowedStarts ?? null,
     };
     this.mouse = p;
-    this.setSelected(block.id);
-    this.setCursorShape("ew-resize");
+    this.setSelected(block.groupId);
+    this.setCursorShape("grabbing");
     this.requestDraw();
   }
 
@@ -776,20 +1059,20 @@ class PowerChart {
     this.requestDraw();
   }
 
-  drawDragTooltip() {
+  /** Why a dragged step stops where it does, "" if nothing stops it. */
+  dragNote() {
     const drag = this.drag;
-    if (!this.mouse) return;
     const end = drag.newStart + drag.duration;
-    const lines = [`Move to ${quarterToLabel(drag.newStart)}–${quarterToLabel(end)}`];
     const lastStart = QUARTERS_PER_DAY - drag.duration;
     if (drag.newStart === drag.maxStart && drag.maxStart < lastStart &&
         drag.deadline !== null && end === drag.deadline) {
-      lines.push(`Limited by the deadline ${quarterToLabel(drag.deadline)}`);
-    } else if ((drag.newStart === drag.minStart && drag.minStart > 0) ||
-               (drag.newStart === drag.maxStart && drag.maxStart < lastStart)) {
-      lines.push("Limited by dependencies");
+      return "deadline";
     }
-    this.drawTooltip(this.mouse.x, this.mouse.y, lines);
+    if ((drag.newStart === drag.minStart && drag.minStart > 0) ||
+        (drag.newStart === drag.maxStart && drag.maxStart < lastStart)) {
+      return "waits for others";
+    }
+    return "";
   }
 
   handleRelease() {
@@ -806,7 +1089,8 @@ class PowerChart {
     } else {
       this.layout();
       this.requestDraw();
-      if (this.handlers.onSelect) this.handlers.onSelect(drag.id);
+      const block = this.blockById(drag.id);
+      if (block && this.handlers.onSelect) this.handlers.onSelect(block.groupId);
     }
   }
 
@@ -814,8 +1098,44 @@ class PowerChart {
     event.preventDefault();
     const block = this.processAt(this.point(event));
     if (!block) return;
-    this.setSelected(block.id);
-    if (this.handlers.onSelect) this.handlers.onSelect(block.id);
+    this.setSelected(block.groupId);
+    if (this.handlers.onSelect) this.handlers.onSelect(block.groupId);
     if (this.handlers.onMenu) this.handlers.onMenu(block, event.clientX, event.clientY);
+  }
+
+  // ----------------------- Drop from the list ------------------------ //
+
+  dropQuarterAt(event) {
+    const [left, , right] = this.plotBox();
+    const { x } = this.point(event);
+    return this.rows.length ? this.quarterAt(Math.min(Math.max(x, left), right - 1)) : null;
+  }
+
+  handleDropHover(event) {
+    if (!this.handlers.onDrop || !event.dataTransfer.types.includes("application/x-process")) return;
+    event.preventDefault();   // allows the drop
+    event.dataTransfer.dropEffect = "copy";   // the process stays in the list
+    const quarter = this.dropQuarterAt(event);
+    if (quarter !== this.dropQuarter) {
+      this.dropQuarter = quarter;
+      if (this.handlers.onDropHover) this.handlers.onDropHover(quarter);
+      this.requestDraw();
+    }
+  }
+
+  handleDropLeave() {
+    if (this.dropQuarter === null || this.dropQuarter === undefined) return;
+    this.dropQuarter = null;
+    if (this.handlers.onDropHover) this.handlers.onDropHover(null);
+    this.requestDraw();
+  }
+
+  handleDrop(event) {
+    if (!this.handlers.onDrop) return;
+    event.preventDefault();
+    const quarter = this.dropQuarterAt(event);
+    this.dropQuarter = null;
+    // The preview stays where it was let go until the new state arrives
+    if (quarter !== null) this.handlers.onDrop(quarter);
   }
 }

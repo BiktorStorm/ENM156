@@ -11,10 +11,23 @@ import process as process_module
 import timeUtils
 
 # Moves the company's processes (those on the company's machines) to lower
-# the day's peak power. Every process stays within max shift quarters of
-# its current start, keeps to the working hours (machines allowed to run
+# the day's electricity cost and peak power. Every process stays within its
+# max shift of its current start (its own optimFlex, or the company's
+# general maxOptimFlex), keeps to the working hours (machines allowed to run
 # outside them only have to start inside them), finishes by its deadline,
 # keeps its dependency order, and a machine never runs two processes at once.
+#
+# The goals, each one only among the best schedules for the one before:
+#   1. lowest cost: energy price per kWh in every quarter (energyPrices)
+#      plus a power price per kW of the day's peak (powerPrice), skipped
+#      when there are no prices for the day,
+#   2. lowest peak power (area forecast + processes),
+#   3. the flattest load over the day,
+#   4. the fewest quarters moved.
+#
+# movable limits which processes may move, the rest stay where they are
+# (used to place one new process). flexOverride gives some processes
+# another max shift, keyed by id(process).
 #
 # propose_schedule() returns the result as a copy and leaves ownSchedule as
 # it is, so the max shift is always measured from the real schedule.
@@ -25,16 +38,38 @@ def _span(start: int, duration: int) -> str:
     return f"{timeUtils.indexToTime(start)}–{timeUtils.indexToTime(start + duration)}"
 
 
+def _label(scheduled_process) -> str:
+    """The process's name in messages, its machine for a plain process."""
+    getLabel = getattr(scheduled_process, "getLabel", None)
+    return getLabel() if getLabel else scheduled_process.machine.name
+
+
 class optimize:
     def __init__(
         self,
         ownSchedule: privateSchedule.schedule,
         areaSchedule: areaSchedule.schedule,
         company: company_module.company | None = None,
+        energyPrices: list[float] | None = None,
+        powerPrice: float = 0.0,
+        movable: list[process_module.process] | None = None,
+        flexOverride: dict[int, int] | None = None,
     ):
         self.ownSchedule = ownSchedule
         self.areaSchedule = areaSchedule
         self.company = company
+        # Price per kWh for every quarter of the day, or None for no prices
+        self.energyPrices = energyPrices
+        # Price per kW of the day's peak power
+        self.powerPrice = float(powerPrice)
+        self.movable = None if movable is None else {id(p) for p in movable}
+        self.flexOverride = dict(flexOverride or {})
+
+    def _flex_for(self, scheduled_process, default: int) -> int:
+        if id(scheduled_process) in self.flexOverride:
+            return self.flexOverride[id(scheduled_process)]
+        flex = getattr(scheduled_process, "optimFlex", None)
+        return default if flex is None else flex
 
     def optimize_schedule(
         self,
@@ -87,11 +122,32 @@ class optimize:
         if not isinstance(max_flex, int) or isinstance(max_flex, bool) or max_flex < 0:
             raise ValueError("company.maxOptimFlex must be a non-negative integer")
 
+        prices = None
+        if self.energyPrices is not None:
+            prices = np.asarray(self.energyPrices, dtype=float)
+            if prices.shape != (96,) or not np.isfinite(prices).all():
+                raise ValueError("The energy prices must contain 96 finite values")
+            if not np.isfinite(self.powerPrice) or self.powerPrice < 0:
+                raise ValueError("The power price must be zero or more")
+
         company_machines = {id(machine) for machine in self.company.machineList}
         hours = getattr(self.company, "workingHours", None)
         movable_entries = []
         fixed_entries = []
         fixed_load = np.zeros(96, dtype=float)
+
+        def is_movable(scheduled_process):
+            return id(scheduled_process.machine) in company_machines and (
+                self.movable is None or id(scheduled_process) in self.movable)
+
+        # When the processes that stay are on the same machines as those
+        # that move, the moving ones may not run while the machine is busy
+        busy = {}
+        for entry in self.ownSchedule.processTimeline:
+            if not is_movable(entry["process"]):
+                end = entry["startIndex"] + entry["process"].getDurationQuarter()
+                busy.setdefault(id(entry["process"].machine), []).append(
+                    (entry["startIndex"], end))
 
         for entry in self.ownSchedule.processTimeline:
             scheduled_process = entry["process"]
@@ -111,9 +167,11 @@ class optimize:
             ):
                 raise ValueError("The private schedule contains an invalid process block")
 
-            if id(scheduled_process.machine) in company_machines:
+            if is_movable(scheduled_process):
                 candidates = self._candidate_starts(
-                    scheduled_process, start, duration, max_flex, hours
+                    scheduled_process, start, duration,
+                    self._flex_for(scheduled_process, max_flex), hours,
+                    busy.get(id(scheduled_process.machine), []),
                 )
                 movable_entries.append((entry, scheduled_process, start, power, duration, candidates))
             else:
@@ -212,29 +270,62 @@ class optimize:
         lower = np.zeros(variable_count + 1)
         upper = np.ones(variable_count + 1)
         upper[peak_variable] = np.inf
-        objective = np.zeros(variable_count + 1)
-        objective[peak_variable] = 1.0
 
-        result = milp(
-            objective,
-            integrality=integrality,
-            bounds=Bounds(lower, upper),
-            constraints=constraints,
-            options={"mip_rel_gap": 1e-9},
-        )
-        if not result.success:
-            if result.status == 2:
-                raise RuntimeError(
-                    "No schedule satisfies the dependencies, deadlines and machine "
-                    "availability (one process at a time per machine) within the "
-                    "allowed shift. Allow a larger shift or move processes by hand."
-                )
-            raise RuntimeError(f"Schedule optimization failed: {result.message}")
+        def solve(objective, extra=()):
+            result = milp(
+                objective,
+                integrality=integrality,
+                bounds=Bounds(lower, upper),
+                constraints=[constraints, *extra],
+                options={"mip_rel_gap": 1e-9},
+            )
+            if not result.success:
+                if result.status == 2:
+                    raise RuntimeError(
+                        "No schedule satisfies the dependencies, deadlines and machine "
+                        "availability (one process at a time per machine) within the "
+                        "allowed shift. Allow a larger shift or move processes by hand."
+                    )
+                raise RuntimeError(f"Schedule optimization failed: {result.message}")
+            return result
+
+        # Energy cost of every candidate start: power * hours * price
+        energy_cost = None
+        cost_rows = []
+        if prices is not None:
+            energy_cost = np.zeros(variable_count, dtype=float)
+            variable = 0
+            for process_index, candidates in enumerate(candidates_by_process):
+                power, duration = movable_entries[process_index][3], movable_entries[process_index][4]
+                for start in candidates:
+                    energy_cost[variable] = (power * timeUtils.HOURS_PER_QUARTER
+                                             * prices[start : start + duration].sum())
+                    variable += 1
+
+            # Goal 1: lowest cost, energy plus the power price on the peak
+            cost_objective = np.zeros(variable_count + 1)
+            cost_objective[:variable_count] = energy_cost
+            cost_objective[peak_variable] = self.powerPrice
+            best_cost = solve(cost_objective).fun
+            cost_rows.append(LinearConstraint(
+                cost_objective.reshape(1, -1), -np.inf,
+                best_cost + max(1e-6, abs(best_cost) * 1e-8)))
+
+        # Goal 2: lowest peak (among the cheapest schedules)
+        peak_objective = np.zeros(variable_count + 1)
+        peak_objective[peak_variable] = 1.0
+        result = solve(peak_objective, cost_rows)
 
         allowed_peak = result.x[peak_variable] + max(
             1e-7, abs(result.x[peak_variable]) * 1e-9
         )
         upper[peak_variable] = allowed_peak
+        # With the peak held at its best, the cheapest schedules are those
+        # whose energy cost is no higher than this one's
+        energy_bound = None
+        if energy_cost is not None:
+            energy_bound = float(energy_cost @ result.x[:variable_count])
+            energy_bound += max(1e-6, abs(energy_bound) * 1e-8)
 
         movement_cost = np.zeros(variable_count, dtype=float)
         variable = 0
@@ -258,6 +349,9 @@ class optimize:
             base_integrality=integrality,
             base_lower=lower,
             base_upper=upper,
+            energy_cost=energy_cost,
+            energy_bound=energy_bound,
+            fallback_x=result.x,
         )
 
         selected_starts = {}
@@ -282,10 +376,12 @@ class optimize:
     # ---------------------- Constraints and checks ---------------------- #
 
     @staticmethod
-    def _candidate_starts(scheduled_process, start, duration, max_flex, hours):
+    def _candidate_starts(scheduled_process, start, duration, max_flex, hours, busy=()):
         """Starts within max_flex of start that fit the day and the working
-        hours and finish by the deadline. Raises if there are none."""
-        name = f"{scheduled_process.machine.name} ({_span(start, duration)})"
+        hours, finish by the deadline and keep clear of busy, the (start,
+        end) times the machine runs processes that stay. Raises if there
+        are none."""
+        name = f"{_label(scheduled_process)} ({_span(start, duration)})"
         outside = scheduled_process.machine.allowOutsideHours
         within_shift = range(max(0, start - max_flex), min(96 - duration, start + max_flex) + 1)
         in_hours = [
@@ -306,7 +402,15 @@ class optimize:
                 f"allowed shift of {max_flex} quarters. Allow a larger shift, move it "
                 "by hand or change the deadline."
             )
-        return candidates
+        free = [c for c in candidates
+                if not any(c < end and b_start < c + duration for b_start, end in busy)]
+        if not free:
+            raise RuntimeError(
+                f"{name} cannot be placed: {scheduled_process.machine.name} is busy "
+                f"with other processes at every allowed time within the allowed shift "
+                f"of {max_flex} quarters."
+            )
+        return free
 
     @staticmethod
     def _check_fixed_overlaps(fixed_entries):
@@ -323,7 +427,8 @@ class optimize:
                         f"{a['process'].machine.name} runs two processes at the same time "
                         f"({_span(a['startIndex'], a_duration)} and "
                         f"{_span(b['startIndex'], b_duration)}). The optimiser cannot move "
-                        "them because the machine does not belong to the company."
+                        "them: the machine does not belong to the company or they are not "
+                        "being placed."
                     )
 
     @staticmethod
@@ -368,9 +473,10 @@ class optimize:
             if id(proc) not in movable:
                 continue
             start, duration = starts[index], proc.getDurationQuarter()
-            name = f"{proc.machine.name} ({_span(start, duration)})"
-            if abs(start - entry["startIndex"]) > max_flex:
-                problems.append(f"{name} moves more than {max_flex} quarters")
+            name = f"{_label(proc)} ({_span(start, duration)})"
+            flex = self._flex_for(proc, max_flex)
+            if abs(start - entry["startIndex"]) > flex:
+                problems.append(f"{name} moves more than {flex} quarters")
             if hours is not None and not hours.allows(start, duration, proc.machine.allowOutsideHours):
                 problems.append(f"{name} is outside the working hours")
             if not proc.meetsDeadline(start):
@@ -394,7 +500,7 @@ class optimize:
                 if id(a_proc) not in movable and id(dependency) not in movable:
                     continue
                 if starts[i] < start_of[id(dependency)] + dependency.getDurationQuarter():
-                    problems.append(f"{a_proc.machine.name} starts before its dependency ends")
+                    problems.append(f"{_label(a_proc)} starts before its dependency ends")
 
         if problems:
             raise RuntimeError(
@@ -414,8 +520,21 @@ class optimize:
         base_integrality: np.ndarray,
         base_lower: np.ndarray,
         base_upper: np.ndarray,
+        energy_cost: np.ndarray | None = None,
+        energy_bound: float | None = None,
+        fallback_x: np.ndarray | None = None,
     ) -> np.ndarray:
         """Minimizes load deviation from the daily average, then schedule movement.
+
+        With energy_cost (cost of every candidate start), the chosen starts
+        may cost at most energy_bound, which keeps the cheapest schedule
+        found before (the peak is held by allowed_peak).
+
+        These goals only choose between schedules that are already as cheap
+        and as low as can be. With the bounds that tight HiGHS now and then
+        stops with a numerical error ("Solve error"); then the best valid
+        solution so far is kept (fallback_x is the lowest-peak solution,
+        its first variables are the same candidate starts).
 
         Because each process has fixed power and duration, the 24-hour mean
         load is invariant to shifting processes. Minimizing the sum of squared
@@ -464,14 +583,22 @@ class optimize:
         if not variable_quarters:
             tie_break_objective = np.zeros(variable_count + 1, dtype=float)
             tie_break_objective[:variable_count] = movement_cost
+            tie_break_constraints = [base_constraints]
+            if energy_cost is not None:
+                energy_row = np.zeros(variable_count + 1, dtype=float)
+                energy_row[:variable_count] = energy_cost
+                tie_break_constraints.append(
+                    LinearConstraint(energy_row.reshape(1, -1), -np.inf, energy_bound))
             tie_break_result = milp(
                 tie_break_objective,
                 integrality=base_integrality,
                 bounds=Bounds(base_lower, base_upper),
-                constraints=base_constraints,
+                constraints=tie_break_constraints,
                 options={"mip_rel_gap": 1e-9},
             )
             if not tie_break_result.success:
+                if fallback_x is not None and tie_break_result.status == 4:
+                    return fallback_x
                 raise RuntimeError(
                     f"Schedule movement minimization failed: {tie_break_result.message}"
                 )
@@ -575,6 +702,17 @@ class optimize:
             upper_bounds.append(1.0)
             next_row += 1
 
+        # 4c. The cheapest schedules only: energy cost <= energy_bound.
+        if energy_cost is not None:
+            for candidate_variable in range(variable_count):
+                if energy_cost[candidate_variable] != 0:
+                    row_indices.append(next_row)
+                    column_indices.append(candidate_variable)
+                    coefficients.append(float(energy_cost[candidate_variable]))
+            lower_bounds.append(-np.inf)
+            upper_bounds.append(float(energy_bound))
+            next_row += 1
+
         # 5. Variable bounds: d_q in [(l_min - mean)/scale, (l_max - mean)/scale]
         #    enforces the stage-1 peak cap L_q <= allowed_peak on every variable quarter.
         integrality = np.zeros(total_vars, dtype=int)
@@ -662,6 +800,8 @@ class optimize:
                 options=milp_options,
             )
             if not dev_result.success:
+                if dev_result.status == 4 and (best_x is not None or fallback_x is not None):
+                    break   # numerical trouble: keep what is found so far
                 raise RuntimeError(
                     f"Schedule average-power optimization failed: {dev_result.message}"
                 )
@@ -703,6 +843,8 @@ class optimize:
                 options=milp_options,
             )
             if not tie_break_result.success:
+                if tie_break_result.status == 4 and (best_x is not None or fallback_x is not None):
+                    return best_x if best_x is not None else fallback_x
                 raise RuntimeError(
                     f"Schedule movement minimization failed: {tie_break_result.message}"
                 )
@@ -775,7 +917,7 @@ class optimize:
             if not candidates:
                 _, scheduled_process, start, _, duration, _ = movable_entries[index]
                 raise RuntimeError(
-                    f"{scheduled_process.machine.name} ({_span(start, duration)}) cannot "
+                    f"{_label(scheduled_process)} ({_span(start, duration)}) cannot "
                     "be placed inside the working hours, by its deadline and in order "
                     "with its dependencies within the allowed shift. Allow a larger "
                     "shift or move processes by hand."

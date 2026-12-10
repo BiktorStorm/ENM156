@@ -29,7 +29,14 @@ class company:
     def editMachine(self, name: str, newName: str | None = None,
                     newKilowattage: int | None = None,
                     allowOutsideHours: bool | None = None) -> machine.machine:
+        """Nothing changes if one of the new values is refused."""
         targetMachine = self.getMachine(name)
+        if newName is not None:
+            newName = newName.strip()
+            if not newName:
+                raise ValueError("Give the machine a name")
+        if newKilowattage is not None and not newKilowattage > 0:
+            raise ValueError("Kilowattage must be positive")
         if newName is not None and newName != name:
             if self.findMachine(newName) is not None:
                 raise ValueError(f"A machine named '{newName}' already exists")

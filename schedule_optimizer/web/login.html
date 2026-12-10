@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Log in – Schedule optimizer</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="theme.js" defer></script>
+  <script src="login.js" defer></script>
+</head>
+<body class="login-page">
+  <!-- Shown before the schedule. webGUI.py sends / here without a session. -->
+  <header class="topbar">
+    <span class="mark"></span>
+    <h1>Schedule optimizer</h1>
+  </header>
+
+  <main class="login-main">
+    <section class="card login-card">
+      <div class="card-head"><h2 id="formTitle">Log in</h2></div>
+      <p class="muted" id="formIntro">Log in with your company to plan its machines and processes.</p>
+      <form id="loginForm" novalidate>
+        <label class="field stacked"><span>Company</span>
+          <input id="company" name="username" autocomplete="username" autocapitalize="words"
+                 spellcheck="false" required autofocus></label>
+        <label class="field stacked"><span>Password</span>
+          <input id="password" name="password" type="password"
+                 autocomplete="current-password" required></label>
+        <label class="field stacked" id="repeatRow" hidden><span>Repeat password</span>
+          <input id="repeat" type="password" autocomplete="new-password"></label>
+        <p class="form-error" id="error" role="alert" hidden></p>
+        <div class="buttons">
+          <button type="submit" class="accent" id="submit">Log in</button>
+          <span class="spacer"></span>
+          <button type="button" class="link" id="switchMode">Create a new company</button>
+        </div>
+      </form>
+      <p class="note">Every company has its own machines, processes and schedule. Other
+        companies cannot see them.</p>
+    </section>
+
+    <section class="credits login-credits" aria-label="Credits">
+      <p>Developed in collaboration with <strong>Innovatum</strong> and <strong>Chalmers</strong></p>
+      <p class="names">Arvid&nbsp;Freeman · Erik&nbsp;Lång · Josef&nbsp;Karlsson · Linus&nbsp;Karlsson ·
+        Oskar&nbsp;Heijkenskjöld · Viktor&nbsp;Storm · Zack&nbsp;Otterström</p>
+    </section>
+  </main>
+</body>
+</html>

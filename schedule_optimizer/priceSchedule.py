@@ -26,7 +26,11 @@ import timeUtils
 #
 # Empty files are skipped, so the GUI works without prices. Quarters that a
 # file does not cover (e.g. the missing hour when the clocks change) take
-# the price of the quarter before.
+# the price of the quarter before. When two files hold the same day, the
+# finer one wins (quarter prices over hourly or daily ones), whatever the
+# order the files are read in.
+#
+# These are spot prices only. Grid fees and taxes are added by tariff.py.
 
 TIME_WORDS = ("time", "date", "datum", "tid", "mtu", "period", "start", "timestamp")
 PRICE_WORDS = ("price", "pris", "sek", "eur", "öre", "ore", "kwh", "mwh", "se1",
@@ -40,6 +44,8 @@ class schedule:
         self.dataDirectory = Path(dataDirectory)
         # Day -> 96 prices per kWh
         self.days: dict[pd.Timestamp, list[float]] = {}
+        # Day -> quarters one price covered in its file (1 = quarter prices)
+        self.steps: dict[pd.Timestamp, int] = {}
         self.currency: str | None = None
         self.sources: list[str] = []
 
@@ -76,6 +82,9 @@ class schedule:
         # How many quarters one price covers: 4 for hourly prices
         step = quarterStep(times)
         for day, quarterPrices in byDay.items():
+            if self.steps.get(day, step + 1) < step:
+                continue   # a finer file already gave this day's prices
+            self.steps[day] = step
             values: list[float | None] = [None] * timeUtils.QUARTERS_PER_DAY
             for quarter, price in quarterPrices.items():
                 for q in range(quarter, min(quarter + step, timeUtils.QUARTERS_PER_DAY)):
@@ -190,10 +199,11 @@ def unitFactor(priceColumn: str, table: pd.DataFrame,
 
 
 def quarterStep(times: list[pd.Timestamp]) -> int:
-    """The number of quarters one price covers (the most common gap)."""
+    """The number of quarters one price covers (the most common gap, up to
+    a day for daily prices)."""
     ordered = sorted(set(times))
     gaps = [(b - a).total_seconds() / 60 for a, b in zip(ordered, ordered[1:])]
-    gaps = [g for g in gaps if 0 < g <= 60]
+    gaps = [g for g in gaps if 0 < g <= 24 * 60]
     if not gaps:
         return 4
     minutes = max(set(gaps), key=gaps.count)
