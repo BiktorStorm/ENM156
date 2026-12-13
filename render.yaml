@@ -1,0 +1,12 @@
+# Render blueprint: runs the web GUI (schedule_optimizer/webGUI.py) as a web service.
+services:
+  - type: web
+    name: schedule-optimizer
+    runtime: python
+    plan: free
+    # Only what webGUI.py imports; requirements.txt also pulls in jupyter, lightgbm etc.
+    buildCommand: pip install numpy pandas "scipy>=1.9"
+    startCommand: cd schedule_optimizer && python webGUI.py --host 0.0.0.0 --port $PORT --no-browser
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13"
