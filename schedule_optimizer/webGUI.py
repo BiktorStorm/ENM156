@@ -1,4 +1,6 @@
 import argparse
+import bisect
+import datetime
 import json
 import mimetypes
 import re
@@ -126,6 +128,21 @@ def idList(args: dict, key: str) -> list[int]:
     if not isinstance(value, list):
         raise ValueError(f"{key} must be a list")
     return [int(v) for v in value]
+
+
+def nearestDate(dates: list[str], target: str | None) -> str | None:
+    """The date in dates (sorted 'YYYY-MM-DD') closest to target, today
+    when target is not a date. The earlier one on a tie, None without dates."""
+    if not dates:
+        return None
+    try:
+        wanted = datetime.date.fromisoformat(str(target))
+    except ValueError:
+        wanted = datetime.date.today()
+    index = bisect.bisect_left(dates, wanted.isoformat())
+    candidates = dates[max(0, index - 1):index + 1]
+    return min(candidates,
+               key=lambda d: abs((datetime.date.fromisoformat(d) - wanted).days))
 
 
 def errorMessage(error: Exception) -> str:
@@ -265,13 +282,14 @@ class Workspace:
     # ----------------------------- State ----------------------------- #
 
     def pickDay(self, date: str | None, horizon: str | None):
-        """The asked date and horizon, or the first ones there are."""
+        """The asked horizon, or the first one there is, and the asked date,
+        or the one with a forecast nearest to it (to today without one)."""
         horizons = [] if self.loadError else self.gui.getAvailableHorizons()
         if horizon not in horizons:
             horizon = horizons[0] if horizons else None
         dates = self.gui.getAvailableDates(horizon) if horizon else []
         if date not in dates:
-            date = dates[0] if dates else None
+            date = nearestDate(dates, date)
         return date, horizon, horizons, dates
 
     def state(self) -> dict:
@@ -296,6 +314,9 @@ class Workspace:
             "currency": gui.getCurrency(),
             "tariff": gui.getTariff(),
             "hasPrices": bool(date) and gui.hasPrices(date),
+            # Where the day's prices come from, and which days have made-up ones
+            "priceSource": gui.getPriceSource(date) if date else None,
+            "priceRanges": gui.getPriceSourceRanges(),
             "rows": [],
             "summary": None,
             "proposal": None,

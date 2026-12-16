@@ -500,6 +500,18 @@ class GUIinstance:
     def hasPrices(self, date: str | datetime.date) -> bool:
         return self.priceScheduleInstance.hasDay(date)
 
+    def getPriceSource(self, date: str | datetime.date) -> dict | None:
+        """Where the day's spot prices come from: {source, madeUp}, None
+        without prices. madeUp is True for prices that are not real."""
+        prices = self.priceScheduleInstance
+        source = prices.getSource(date)
+        return None if source is None else {"source": source, "madeUp": prices.isMadeUp(date)}
+
+    def getPriceSourceRanges(self) -> list[dict]:
+        """Runs of days with the same price source, see
+        priceSchedule.getSourceRanges."""
+        return self.priceScheduleInstance.getSourceRanges()
+
     def getAvailableHorizons(self) -> list[str]:
         return self.areaScheduleInstance.getHorizons()
 

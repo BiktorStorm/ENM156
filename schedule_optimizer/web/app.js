@@ -20,15 +20,20 @@
 // move are drawn as dashed outlines and nothing changes until the proposal
 // is accepted. Rejecting it (or changing the schedule) throws it away.
 // Light, dark or system appearance is remembered in the browser.
+//
+// The top bar shows today (this computer's clock), the day on show and how
+// far away it is; the day is picked in a month calendar (calendar.js). The
+// cost card sums what the day's energy and power use cost, and says when
+// the day's prices are made up.
 
 const APPEARANCE_KEY = "scheduleOptimizer.appearance";
 const DEFAULT_QUARTERS = 4;
 
-// Stat tiles: key, name, palette colour of the stripe
+// Stat tiles: key, name, palette colour of the stripe. The cost card
+// comes after them (see buildCostCard).
 const STAT_TILES = [["peak", "Peak power", "accent"],
                     ["peakTime", "Peak at", "warning"],
-                    ["own", "Own energy", "success"],
-                    ["cost", "Cost of the day", "price"]];
+                    ["own", "Own energy", "success"]];
 
 const INFO = {
   afterHours: ["After hours",
@@ -63,6 +68,16 @@ const INFO = {
   hours: ["Working hours",
     "Processes have to run inside the working hours and not during lunch. " +
     "After-hours machines only have to start inside them.\n\nLeave lunch empty for no lunch."],
+  cost: ["Cost of energy and power use",
+    "What the day's electricity use costs the whole connection: the area forecast and " +
+    "your processes.\n\nEnergy: every quarter's kWh times that quarter's price per kWh " +
+    "(SE3 spot price, supplier markup, energy tax and grid transfer fee).\n\nPower: the " +
+    "grid's power fee on the day's highest quarter (kW). The fee is charged per month, so " +
+    "each day carries its share per kW. It comes from the mock grid tariff, not the spot " +
+    "price.\n\nPrices marked SE3 · elbruk.se use the real monthly average SE3 spot price " +
+    "from elbruk.se; how it is spread over the day's quarters is estimated. Days with no " +
+    "real prices yet get MADE-UP prices, marked so here and in the calendar.\n\nThe fixed " +
+    "monthly grid fee is not in the sum. Breakdown… shows every part."],
   chart: ["Power over the day",
     "Hover to inspect a quarter. Drag a machine step to move it and right-click it " +
     "for more. Drop a process from the process list to run it there. − on the selected " +
@@ -91,6 +106,7 @@ const app = {
   infoButton: null,         // info badge whose popup is open
   steps: [],                // the new process form: [{machine, quarters, after}]
   nameIsDefault: true,      // the name field still holds the suggested name
+  calendar: null,           // the month calendar of the top bar (calendar.js)
 };
 let chart = null;
 
@@ -166,6 +182,16 @@ function money(amount) {
 
 function currency() {
   return app.state ? app.state.currency : "SEK";
+}
+
+/** 2140.4 -> "2 140" */
+function thousands(value) {
+  return String(Math.round(value)).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+}
+
+/** True if the day on show has made-up prices. */
+function madeUpPrices() {
+  return Boolean(app.state && app.state.priceSource && app.state.priceSource.madeUp);
 }
 
 function plural(count, word, suffix = "es") {
@@ -333,8 +359,7 @@ function applyState(state) {
   app.horizon = state.horizon;
   document.title = `Schedule optimizer – ${state.company}`;
   $("company").textContent = state.company;
-  fillSelect($("horizon"), state.horizons, state.horizon, "No data");
-  fillSelect($("date"), state.dates, state.date, "No data");
+  updateDates();
   for (const m of state.machines) colorFor(m.name);
 
   if (!app.formsFilled) {
@@ -351,6 +376,49 @@ function applyState(state) {
   renderProcesses();
   updateSummaries();
   plot();
+}
+
+// ------------------------------ Dates ------------------------------- //
+
+/** Today, the day on show and how far away it is: in the top bar, the
+ *  chart heading and the calendar. */
+function updateDates() {
+  const state = app.state;
+  if (!state) return;
+  const today = localToday();
+  const day = state.date;
+  $("today").textContent = shortDate(today);
+  $("viewedDate").textContent = day ? shortDate(day) : "No data";
+  $("untilDate").textContent = day ? untilText(day, today) : "";
+  $("untilDate").hidden = !day;
+  if (day) {
+    const days = daysBetween(today, day);
+    $("dateButton").title = `${longDate(day)}: ` +
+      (days === 0 ? "today" : `${plural(Math.abs(days), "day", "s")} ${days > 0 ? "from" : "before"} today`) +
+      ". Click to pick another day.";
+  } else {
+    $("dateButton").title = "No forecast to show";
+  }
+  $("dateButton").disabled = !state.dates.length;
+  $("prevDay").disabled = !day || day <= state.dates[0];
+  $("nextDay").disabled = !day || day >= state.dates[state.dates.length - 1];
+  $("chartDate").textContent = day ? `· ${longDate(day)}` : "";
+  app.calendar.setData({ dates: state.dates, selected: day, today,
+                         priceRanges: state.priceRanges });
+}
+
+/** ‹ and › next to the date: the day before or after (with a forecast). */
+function stepDay(step) {
+  const dates = app.state ? app.state.dates : [];
+  const index = dates.indexOf(app.date) + step;
+  if (index >= 0 && index < dates.length) run(() => changeDay(dates[index], app.horizon));
+}
+
+function toggleCalendar() {
+  closeInfo();
+  closeMenu();
+  app.calendar.toggle($("dateButton"));
+  $("dateButton").setAttribute("aria-expanded", String(app.calendar.isOpen));
 }
 
 // --------------------------- Folding cards -------------------------- //
@@ -791,8 +859,7 @@ function updateStats() {
     peak: `${s.peakTotalKW.toFixed(1)} kW`,
     peakTime: s.peakTime,
     own: `${s.privateEnergyKWh.toFixed(0)} kWh`,
-    cost: money(s.totalCost),
-  } : { peak: "–", peakTime: "–", own: "–", cost: "–" };
+  } : { peak: "–", peakTime: "–", own: "–" };
   for (const [key] of STAT_TILES) $(`stat-${key}`).textContent = values[key];
 
   // The tiles always show the real schedule. Below them: the change the
@@ -811,11 +878,53 @@ function updateStats() {
   } else {
     app.applied = null;
   }
-  if (!cost[0] && s && s.privateCost !== null) cost = [`Processes ${money(s.privateCost)}`, ""];
-  if (!cost[0] && s && s.totalCost === null) cost = ["No prices for this day", ""];
   for (const [id, [text, className]] of [["stat-change", peak], ["stat-cost-change", cost]]) {
     $(id).textContent = text;
     $(id).className = `change ${className}`.trim();
+  }
+  updateCostCard();
+}
+
+/** The cost card: the day's energy cost (kWh at each quarter's price) plus
+ *  its power cost (the power fee on the day's peak), and where the prices
+ *  come from. The fixed fee is left out, the breakdown dialog has it. */
+function updateCostCard() {
+  const s = app.state.summary;
+  const source = app.state.priceSource;
+  const priced = Boolean(s && s.energyCost !== null);
+  const unit = currency();
+  const kWh = s ? s.areaEnergyKWh + s.privateEnergyKWh : 0;
+  $("costTotal").textContent = priced ? money(s.energyCost + s.powerCost) : "–";
+  $("costEnergy").textContent = priced ? money(s.energyCost) : "–";
+  $("costPower").textContent = priced ? money(s.powerCost) : "–";
+  $("costEnergyDetail").textContent = !s ? "" : `${thousands(kWh)} kWh` +
+    (priced && kWh > 0 ? ` · avg ${(s.energyCost / kWh).toFixed(2)} ${unit}/kWh` : "");
+  $("costPowerDetail").textContent = !s ? "" : `peak ${s.peakTotalKW.toFixed(1)} kW` +
+    (priced ? ` · ${s.powerPricePerKW.toFixed(2)} ${unit}/kW` : "");
+  $("costNote").textContent = !s ? "" : priced
+    ? `Own processes ${money(s.privateCost)} · fixed grid fee ${money(s.fixedCost)}/day not included`
+    : "No prices for this day, so nothing can be priced";
+  $("costBreakdown").disabled = !priced;
+
+  const badge = $("priceBadge");
+  if (!source) {
+    badge.textContent = "No prices";
+    badge.className = "price-badge none";
+    badge.title = "There are no spot prices for this day";
+  } else if (source.madeUp) {
+    badge.textContent = "⚠ MADE-UP prices";
+    badge.className = "price-badge made-up";
+    badge.title = "There are no real SE3 prices for this day yet. These are made up, so " +
+                  "the costs are only an example.";
+  } else if (/elbruk/i.test(source.source)) {
+    badge.textContent = "SE3 · elbruk.se";
+    badge.className = "price-badge";
+    badge.title = `${source.source}: the month's SE3 spot price level is real, ` +
+                  "how it is spread over the day's quarters is estimated.";
+  } else {
+    badge.textContent = source.source;
+    badge.className = "price-badge";
+    badge.title = `Spot prices from ${source.source}`;
   }
 }
 
@@ -845,7 +954,8 @@ function onChartHover(row) {
              `Area ${row.areaKW.toFixed(1)} kW    Own ${formatG(row.privateKW)} kW    ` +
              `Total ${row.totalKW.toFixed(1)} kW`;
   if (row.priceKWh !== null) {
-    text += `    Price ${row.priceKWh.toFixed(2)} ${currency()}/kWh (spot ${row.spotKWh.toFixed(2)})`;
+    text += `    Price ${row.priceKWh.toFixed(2)} ${currency()}/kWh (spot ${row.spotKWh.toFixed(2)}` +
+            (madeUpPrices() ? ", made-up prices)" : ")");
   }
   $("cursorText").textContent = text;
 }
@@ -1137,7 +1247,9 @@ async function changeDay(date, horizon) {
   app.date = date;
   app.horizon = horizon;
   await call("rejectOptimization");
-  setStatus(`Showing ${app.date} (${app.horizon})`);
+  setStatus(`Showing ${shortDate(app.date)}` +
+            (!app.state.hasPrices ? ", no prices for this day"
+              : madeUpPrices() ? ", made-up prices" : ""));
 }
 
 // ------------------------------ Dialogs ----------------------------- //
@@ -1313,10 +1425,14 @@ function costDialog() {
   lines.push(row("Total", s.totalCost, s.privateCost, "sum"));
   const proposal = app.state.proposal;
   const tariff = app.state.tariff;
-  showDialog(`Electricity cost ${s.date}`, [
+  const source = app.state.priceSource;
+  showDialog(`Electricity cost ${shortDate(s.date)}`, [
     el("p", { class: "muted", text:
       `Whole connection: area forecast and processes. Processes: what the company's own ` +
       `processes add (their energy, and how much they raise the day's peak).` }),
+    source && source.madeUp ? el("p", { class: "made-up-note", text:
+      "⚠ MADE-UP prices: there are no real SE3 prices for this day yet, so these costs " +
+      "are only an example." }) : null,
     el("table", { class: "costs" },
       el("thead", {}, el("tr", {}, el("th", { text: "Part" }),
         el("th", { class: "num", text: "Whole connection" }),
@@ -1331,6 +1447,9 @@ function costDialog() {
       `(${s.peakTotalKW.toFixed(1)} kW at ${s.peakTime}).` }),
     tariff.description.length ? el("ul", { class: "tariff" },
       ...tariff.description.map(line => el("li", { text: line }))) : null,
+    source && !source.madeUp ? el("p", { class: "note", text: `Spot prices: ${source.source}` +
+      (/elbruk/i.test(source.source)
+        ? " (the month's level is real, the shape over the day is estimated)." : ".") }) : null,
   ]);
 }
 
@@ -1359,6 +1478,7 @@ function applyAppearance() {
   for (const [key, , colorKey] of STAT_TILES) {
     $(`stripe-${key}`).style.background = app.palette[colorKey];
   }
+  $("stripe-cost").style.background = app.palette.price;
   chart.setTheme(app.palette);
 }
 
@@ -1429,20 +1549,46 @@ function closeMenu() {
 
 // ------------------------------ Set-up ----------------------------- //
 
+/** The cost card on the left, the other tiles stacked beside it (one
+ *  line each: name, and any change under it, then the value). */
 function buildStatTiles() {
-  const changeId = { peak: "stat-change", cost: "stat-cost-change" };
-  $("stats").replaceChildren(...STAT_TILES.map(([key, name]) => el("div", {
-    class: key === "cost" ? "stat clickable" : "stat",
-    title: key === "cost" ? "Show what the day costs, part by part" : null,
-    role: key === "cost" ? "button" : null, tabindex: key === "cost" ? 0 : null,
-    onclick: key === "cost" ? costDialog : null,
-    onkeydown: key === "cost" ? event => { if (event.key === "Enter") costDialog(); } : null,
-  },
+  const tiles = STAT_TILES.map(([key, name]) => el("div", { class: "stat compact" },
     el("span", { class: "stripe", id: `stripe-${key}` }),
-    el("div", {},
+    el("div", { class: "label" },
       el("div", { class: "name", text: name }),
-      el("div", { class: "value", id: `stat-${key}`, text: "–" }),
-      changeId[key] ? el("div", { class: "change", id: changeId[key] }) : null))));
+      key === "peak" ? el("div", { class: "change", id: "stat-change" }) : null),
+    el("div", { class: "value", id: `stat-${key}`, text: "–" })));
+  $("stats").replaceChildren(buildCostCard(), ...tiles);
+}
+
+/** The sum in large type, energy and power under it, the price source in
+ *  a badge. A click anywhere but its buttons opens the breakdown. */
+function buildCostCard() {
+  const part = (key, name) => el("div", { class: "cost-part" },
+    el("div", { class: "name", text: name }),
+    el("div", { class: "part-value", id: `cost${key}`, text: "–" }),
+    el("div", { class: "detail", id: `cost${key}Detail` }));
+  return el("div", {
+    class: "stat cost-card clickable", id: "costCard",
+    title: "Click to see what the day costs, part by part",
+    onclick: event => { if (!event.target.closest("button")) costDialog(); },
+  },
+    el("span", { class: "stripe", id: "stripe-cost" }),
+    el("div", { class: "cost-body" },
+      el("div", { class: "cost-head" },
+        el("span", { class: "name", text: "Cost of energy and power use" }),
+        el("span", { class: "price-badge", id: "priceBadge" }),
+        el("span", { class: "spacer" }),
+        el("button", { type: "button", class: "info", "data-info": "cost",
+                       "aria-label": "About the cost", text: "i" })),
+      el("div", { class: "cost-main" },
+        el("span", { class: "hero", id: "costTotal", text: "–" }),
+        el("span", { class: "change", id: "stat-cost-change" })),
+      el("div", { class: "cost-parts" }, part("Energy", "Energy (kWh)"), part("Power", "Power (kW)")),
+      el("div", { class: "cost-foot" },
+        el("span", { class: "cost-note", id: "costNote" }),
+        el("button", { type: "button", class: "small", id: "costBreakdown", text: "Breakdown…",
+                       onclick: costDialog }))));
 }
 
 function onEnter(ids, action) {
@@ -1457,8 +1603,9 @@ function onEnter(ids, action) {
 }
 
 function bindControls() {
-  $("horizon").addEventListener("change", e => run(() => changeDay(app.date, e.target.value)));
-  $("date").addEventListener("change", e => run(() => changeDay(e.target.value, app.horizon)));
+  $("dateButton").addEventListener("click", toggleCalendar);
+  $("prevDay").addEventListener("click", () => stepDay(-1));
+  $("nextDay").addEventListener("click", () => stepDay(1));
   $("settingsButton").addEventListener("click", settingsDialog);
   $("logoutButton").addEventListener("click", logout);
 
@@ -1496,8 +1643,11 @@ function bindControls() {
   document.addEventListener("mousedown", event => {
     if (!event.target.closest("button.info")) closeInfo();
     if (!event.target.closest("#menu, button.after-pick")) closeMenu();
+    if (!event.target.closest("#calendar, #dateButton")) app.calendar.close();
   });
-  window.addEventListener("resize", () => { closeInfo(); closeMenu(); });
+  window.addEventListener("resize", () => { closeInfo(); closeMenu(); app.calendar.close(); });
+  // Keep "Today" right when the page stays open past midnight
+  setInterval(updateDates, 60 * 1000);
   $("sidebar").addEventListener("scroll", closeInfo);
   document.addEventListener("keydown", onKey);
   darkQuery.addEventListener("change", () => {
@@ -1542,12 +1692,17 @@ function onKey(event) {
     return;
   }
   if (event.key !== "Escape" || $("dialog").open) return;
-  if (!$("menu").hidden) closeMenu();
+  if (app.calendar.isOpen) app.calendar.close(true);
+  else if (!$("menu").hidden) closeMenu();
   else if (app.infoButton) closeInfo();
   else if (app.state && app.state.proposal) run(rejectOptimization);
 }
 
 function init() {
+  app.calendar = new MonthCalendar($("calendar"), {
+    onPick: day => run(() => changeDay(day, app.horizon)),
+    onClose: () => $("dateButton").setAttribute("aria-expanded", "false"),
+  });
   chart = new PowerChart($("chart"), {
     onClick: onChartClick,
     onHover: onChartHover,
@@ -1565,12 +1720,14 @@ function init() {
   setUpFolds();
 
   run(async () => {
-    await request({});
+    // Today, or the day with a forecast nearest to it
+    await request({ date: localToday() });
     if (app.state.loadError) showError(app.state.loadError);
     else if (!app.date) setStatus("No area forecast to show");
     else {
-      setStatus(`Logged in as ${app.state.company}. Showing ${app.date} (${app.horizon})` +
-                (app.state.hasPrices ? "" : ", no prices for this day"));
+      setStatus(`Logged in as ${app.state.company}. Showing ${shortDate(app.date)}` +
+                (!app.state.hasPrices ? ", no prices for this day"
+                  : madeUpPrices() ? ", made-up prices" : ""));
     }
   });
 }

@@ -30,11 +30,19 @@ import timeUtils
 # finer one wins (quarter prices over hourly or daily ones), whatever the
 # order the files are read in.
 #
+# A column named "source" (optional) says where each row's price comes
+# from, e.g. "elbruk.se SE3 monthly average" or "MADE-UP". A day keeps the
+# source of its first row, or the file name when there is no such column.
+# Days whose source says "made up" or "fake" count as made-up prices, which
+# the GUI marks as such.
+#
 # These are spot prices only. Grid fees and taxes are added by tariff.py.
 
 TIME_WORDS = ("time", "date", "datum", "tid", "mtu", "period", "start", "timestamp")
 PRICE_WORDS = ("price", "pris", "sek", "eur", "öre", "ore", "kwh", "mwh", "se1",
                "se2", "se3", "se4")
+SOURCE_COLUMN = "source"
+MADE_UP_WORDS = ("made-up", "made up", "fake")
 
 
 class schedule:
@@ -46,6 +54,8 @@ class schedule:
         self.days: dict[pd.Timestamp, list[float]] = {}
         # Day -> quarters one price covered in its file (1 = quarter prices)
         self.steps: dict[pd.Timestamp, int] = {}
+        # Day -> where its prices come from (see the top of this file)
+        self.sourceOf: dict[pd.Timestamp, str] = {}
         self.currency: str | None = None
         self.sources: list[str] = []
 
@@ -68,16 +78,19 @@ class schedule:
             return 0
         table = pd.read_csv(filePath, sep=None, engine="python",
                             encoding="utf-8-sig", dtype=str)
-        times, prices, currency = parseTable(table, filePath.name)
+        times, prices, currency, rows = parseTable(table, filePath.name)
         if self.currency is not None and currency != self.currency:
             raise ValueError(f"{filePath.name} has prices in {currency}, the prices "
                              f"already loaded are in {self.currency}")
+        sources = rowSources(table, rows, filePath.name)
 
         byDay: dict[pd.Timestamp, dict[int, float]] = {}
-        for time, price in zip(times, prices):
+        daySource: dict[pd.Timestamp, str] = {}
+        for time, price, source in zip(times, prices, sources):
             quarter = (time.hour * 60 + time.minute) // timeUtils.MINUTES_PER_QUARTER
             # A repeated hour (clocks going back) keeps the first price
             byDay.setdefault(time.normalize(), {}).setdefault(quarter, price)
+            daySource.setdefault(time.normalize(), source)
 
         # How many quarters one price covers: 4 for hourly prices
         step = quarterStep(times)
@@ -85,6 +98,7 @@ class schedule:
             if self.steps.get(day, step + 1) < step:
                 continue   # a finer file already gave this day's prices
             self.steps[day] = step
+            self.sourceOf[day] = daySource[day]
             values: list[float | None] = [None] * timeUtils.QUARTERS_PER_DAY
             for quarter, price in quarterPrices.items():
                 for q in range(quarter, min(quarter + step, timeUtils.QUARTERS_PER_DAY)):
@@ -118,14 +132,43 @@ class schedule:
         """96 prices per kWh for the day, None if there are none."""
         return self.days.get(pd.to_datetime(date).normalize())
 
+    def getSource(self, date: str | datetime.date | pd.Timestamp) -> str | None:
+        """Where the day's prices come from, None if it has none."""
+        return self.sourceOf.get(pd.to_datetime(date).normalize())
+
+    def isMadeUp(self, date: str | datetime.date | pd.Timestamp) -> bool:
+        """True if the day's prices are made up (see the top of this file)."""
+        return isMadeUpSource(self.getSource(date))
+
+    def getSourceRanges(self) -> list[dict]:
+        """Runs of days in a row with the same source:
+        [{"from": "2026-01-01", "to": "2026-12-14", "source": ..., "madeUp": False}, ...]"""
+        ranges = []
+        for day in sorted(self.days):
+            source = self.sourceOf.get(day)
+            last = ranges[-1] if ranges else None
+            if (last is not None and last["source"] == source
+                    and day - last["toDay"] == pd.Timedelta(days=1)):
+                last["toDay"] = day
+            else:
+                ranges.append({"fromDay": day, "toDay": day, "source": source})
+        return [{"from": r["fromDay"].strftime("%Y-%m-%d"), "to": r["toDay"].strftime("%Y-%m-%d"),
+                 "source": r["source"], "madeUp": isMadeUpSource(r["source"])} for r in ranges]
+
+
+def isMadeUpSource(source: str | None) -> bool:
+    text = (source or "").lower()
+    return any(word in text for word in MADE_UP_WORDS)
+
 
 # ----------------------------- Parsing ------------------------------ #
 
 def parseTable(table: pd.DataFrame, name: str = "price file"
-               ) -> tuple[list[pd.Timestamp], list[float], str]:
-    """Times (local, without time zone), prices per kWh and the currency."""
+               ) -> tuple[list[pd.Timestamp], list[float], str, pd.Index]:
+    """Times (local, without time zone), prices per kWh, the currency and
+    the labels of the rows they come from."""
     table = table.rename(columns=lambda c: str(c).strip())
-    columns = list(table.columns)
+    columns = [c for c in table.columns if c.lower() != SOURCE_COLUMN]
     lower = {c: c.lower() for c in columns}
 
     timeColumn = next((c for c in columns if any(w in lower[c] for w in TIME_WORDS)),
@@ -153,7 +196,17 @@ def parseTable(table: pd.DataFrame, name: str = "price file"
         # No unit in the name (e.g. Nord Pool's "SE3 (EUR)"). Spot prices
         # per kWh are a few SEK or EUR at most, so these are per MWh.
         perKWh /= 1000
-    return (list(times[keep]), [float(p) * perKWh for p in prices[keep]], currency)
+    return (list(times[keep]), [float(p) * perKWh for p in prices[keep]], currency,
+            table.index[keep.to_numpy()])
+
+
+def rowSources(table: pd.DataFrame, rows: pd.Index, fileName: str) -> list[str]:
+    """The source of each of the rows: the source column, or the file name."""
+    column = next((c for c in table.columns if str(c).strip().lower() == SOURCE_COLUMN), None)
+    if column is None:
+        return [fileName] * len(rows)
+    return [str(value).strip() if isinstance(value, str) and value.strip() else fileName
+            for value in table.loc[rows, column]]
 
 
 def toNumber(column: pd.Series) -> pd.Series:

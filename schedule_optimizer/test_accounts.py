@@ -103,6 +103,45 @@ class BackendTests(unittest.TestCase):
         self.assertGreater(state["summary"]["powerCost"], 0)
 
 
+    def test_the_state_says_where_the_prices_come_from(self):
+        token = self.register("Demo AB")
+        _, reply = self.backend.handle(token, {"date": "2026-03-10"})
+        state = reply["state"]
+        self.assertEqual(state["date"], "2026-03-10")
+        self.assertEqual(state["priceSource"],
+                         {"source": "elbruk.se SE3 monthly average", "madeUp": False})
+        self.assertEqual([r["madeUp"] for r in state["priceRanges"]], [False, True])
+        _, reply = self.backend.handle(token, {"date": "2027-03-10"})
+        self.assertTrue(reply["state"]["priceSource"]["madeUp"])
+
+    def test_a_day_without_forecast_shows_the_nearest_one(self):
+        token = self.register("Demo AB")
+        _, reply = self.backend.handle(token, {"date": "2030-01-01"})
+        self.assertEqual(reply["state"]["date"], reply["state"]["dates"][-1])
+        _, reply = self.backend.handle(token, {"date": "1999-01-01"})
+        self.assertEqual(reply["state"]["date"], reply["state"]["dates"][0])
+
+
+class NearestDateTests(unittest.TestCase):
+    DATES = ["2026-01-01", "2026-01-05", "2026-12-14", "2027-12-31"]
+
+    def test_the_closest_date_wins_and_the_earlier_on_a_tie(self):
+        self.assertEqual(webGUI.nearestDate(self.DATES, "2026-01-02"), "2026-01-01")
+        self.assertEqual(webGUI.nearestDate(self.DATES, "2026-01-03"), "2026-01-01")
+        self.assertEqual(webGUI.nearestDate(self.DATES, "2026-01-04"), "2026-01-05")
+        self.assertEqual(webGUI.nearestDate(self.DATES, "2026-12-14"), "2026-12-14")
+
+    def test_outside_the_dates_the_first_or_last(self):
+        self.assertEqual(webGUI.nearestDate(self.DATES, "2020-05-01"), "2026-01-01")
+        self.assertEqual(webGUI.nearestDate(self.DATES, "2031-05-01"), "2027-12-31")
+
+    def test_no_date_means_today(self):
+        today = datetime.date.today().isoformat()
+        self.assertEqual(webGUI.nearestDate([today], None), today)
+        self.assertEqual(webGUI.nearestDate([today], "not a date"), today)
+        self.assertIsNone(webGUI.nearestDate([], "2026-01-01"))
+
+
 class HttpTests(unittest.TestCase):
     """The real server on a free port."""
 
@@ -166,16 +205,16 @@ class TariffTests(unittest.TestCase):
         self.tariff = tariff.tariff(tariff.MOCK_SE3_TARIFF)
 
     def test_high_load_time(self):
-        self.assertTrue(self.tariff.isHighLoad("2023-01-02", 24))     # Monday 06:00
-        self.assertFalse(self.tariff.isHighLoad("2023-01-02", 88))    # Monday 22:00
-        self.assertFalse(self.tariff.isHighLoad("2023-01-07", 40))    # Saturday
-        self.assertFalse(self.tariff.isHighLoad("2023-06-05", 40))    # June
+        self.assertTrue(self.tariff.isHighLoad("2026-01-05", 24))     # Monday 06:00
+        self.assertFalse(self.tariff.isHighLoad("2026-01-05", 88))    # Monday 22:00
+        self.assertFalse(self.tariff.isHighLoad("2026-01-10", 40))    # Saturday
+        self.assertFalse(self.tariff.isHighLoad("2026-06-08", 40))    # June
 
     def test_a_day_costs_energy_power_and_its_share_of_the_fixed_fee(self):
         spot = [1.0] * 96
         load = [10.0] * 96
         load[40] = 50.0
-        cost = self.tariff.dayCost("2023-01-02", spot, load)
+        cost = self.tariff.dayCost("2026-01-05", spot, load)
         energyKWh = sum(load) / 4
         self.assertAlmostEqual(cost["spot"], energyKWh)
         self.assertAlmostEqual(cost["power"], 65.0 / 31 * 50)
@@ -184,7 +223,7 @@ class TariffTests(unittest.TestCase):
 
     def test_without_values_only_the_spot_price_counts(self):
         plain = tariff.tariff()
-        cost = plain.dayCost("2023-01-02", [2.0] * 96, [4.0] * 96)
+        cost = plain.dayCost("2026-01-05", [2.0] * 96, [4.0] * 96)
         self.assertAlmostEqual(cost["total"], 2.0 * 4.0 * 24)
 
 

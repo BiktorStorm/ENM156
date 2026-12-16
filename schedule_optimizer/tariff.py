@@ -26,18 +26,19 @@ import timeUtils
 # would have set the month's peak.
 #
 # All amounts exclude VAT, which companies get back. MOCK_SE3_TARIFF holds
-# realistic but made-up 2023 values for a low-voltage business connection
-# in SE3 (Gothenburg/Trollhättan area). They are not any grid company's real
-# prices. Change them there or pass another tariff to GUIinstance.
+# realistic but made-up 2026 values for a low-voltage business connection
+# in SE3 (Gothenburg/Trollhättan area). Only the energy tax is the real
+# 2026 rate; the rest are not any grid company's or supplier's real prices.
+# Change them there or pass another tariff to GUIinstance.
 
 MOCK_SE3_TARIFF = {
-    "name": "Mock SE3 business tariff (2023, excl. VAT)",
+    "name": "Mock SE3 business tariff (2026, excl. VAT)",
     "currency": "SEK",
     # Electricity, per kWh
     "supplierMarkupPerKWh": 0.04,
-    # Standard energy tax 2023. Manufacturing processes pay a reduced
-    # 0.005 SEK/kWh.
-    "energyTaxPerKWh": 0.392,
+    # Standard energy tax from 1 January 2026 (Skatteverket). Manufacturing
+    # processes pay a much lower reduced rate.
+    "energyTaxPerKWh": 0.36,
     # Grid fee, per kWh
     "transferHighLoadPerKWh": 0.20,
     "transferOtherPerKWh": 0.07,

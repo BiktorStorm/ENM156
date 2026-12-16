@@ -37,6 +37,8 @@ const LIGHT = {
   danger: "#e5484d",
   dangerSoft: "#fdecec",
   warning: "#f59e0b",
+  warningSoft: "#fef3c7",   // made-up price badge
+  warningText: "#92400e",
   // chart
   area: "#c9d3e3",
   closed: "#eef1f6",
@@ -75,6 +77,8 @@ const DARK = {
   danger: "#ff5c62",
   dangerSoft: "#341719",
   warning: "#fbbf24",
+  warningSoft: "#3a2a0a",
+  warningText: "#fcd34d",
   area: "#3b475c",
   closed: "#0a0d14",
   blocked: "#192030",

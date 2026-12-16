@@ -321,7 +321,7 @@ class RealDataTests(unittest.TestCase):
                                            ("Paint", 4, [0, 1])])["id"]
         run = gui.scheduleProcessAt(pid, 32)
         gui.moveProcess(run["steps"][2]["blockId"], 52)
-        placed = gui.autoScheduleProcess(pid, "2023-01-01", "48h")["run"]
+        placed = gui.autoScheduleProcess(pid, "2026-01-05", "48h")["run"]
         self.assertIsNone(placed["problem"])
         self.assertEqual(len(gui.getRuns()), 2)
 

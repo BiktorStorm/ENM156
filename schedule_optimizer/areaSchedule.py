@@ -35,25 +35,23 @@ class schedule:
                     f"Forecast horizon '{horizon}' must contain timestamp/value pairs"
                 )
 
-            valuesByDay: dict[pd.Timestamp, list[tuple[pd.Timestamp, float]]] = {}
             for timestamp, powerValue in timestampValues.items():
-                timestampKey = pd.to_datetime(timestamp)
                 if not isinstance(powerValue, (int, float)):
                     raise ValueError(
                         f"Power value for {timestamp} must be a number"
                     )
 
-                dayKey = timestampKey.normalize()
-                valuesByDay.setdefault(dayKey, []).append(
-                    (timestampKey, powerValue)
-                )
+            # All timestamps at once: one by one takes seconds for a year
+            # of quarters
+            series = pd.Series(
+                list(timestampValues.values()),
+                index=pd.to_datetime(list(timestampValues.keys()), format="mixed"),
+                dtype=object,
+            ).sort_index(kind="stable")
 
             horizonTimeline = self.timeLineForecasts.setdefault(horizon, {})
-            for dayKey, timestampPowerPairs in valuesByDay.items():
-                timestampPowerPairs.sort(key=lambda pair: pair[0])
-                horizonTimeline[dayKey] = [
-                    powerValue for _, powerValue in timestampPowerPairs
-                ]
+            for dayKey, values in series.groupby(series.index.normalize(), sort=False):
+                horizonTimeline[dayKey] = list(values)
 
         for dayKey in sorted(
             {

@@ -47,14 +47,40 @@ the − on the run in the chart, its right-click menu or the Delete key.
 
 ### Prices and costs
 
+The GUI shows the days of the area forecast in `testDataForOptim`, every
+day of 2026 and 2027: the top bar has today's date and the day on show
+(click it for a month calendar). `area_forecast_2026-2027_mock.json` is a
+mock forecast that follows a bell curve over the day (low at night, high at
+midday, lower at weekends and on Swedish holidays), with horizons `48h` and
+`2w`.
+
 Costs and "Optimize day" use quarter-hour spot prices from the CSV files in
-`testDataForOptim` (for each day the finest file wins).
-`Prices_SE3_2023-01_15min_mock.csv` is mock quarter-hour data for January
-2023, spread from the real daily SE3 mean, min and max. To make it again:
+`testDataForOptim` (for each day the finest file wins):
+
+- `Prices_SE3_2026_15min_elbruk-level.csv` (1 January to 14 December 2026):
+  each month's level is the real SE3 monthly average spot price from
+  [elbruk.se](https://www.elbruk.se/timpriser-se3-stockholm). The prices of
+  the single days and quarters are estimated around it.
+- `Prices_SE3_2026-12-15_to_2027-12-31_15min_FAKE.csv`: there are no real
+  prices for these days yet, so they are **made up**. Their `source` column
+  says `MADE-UP`, and the GUI marks them with "⚠ MADE-UP prices" on the cost
+  card and a dashed line in the calendar.
+
+To make the files again:
 
 ```
+python3 testDataForOptim/make_mock_forecast.py
 python3 testDataForOptim/make_mock_prices.py
 ```
+
+A price file may have a `source` column; days whose source says "made up"
+or "fake" are shown as made-up prices. `testDataForOptim/factories/` holds a
+per-factory forecast (`make_mock_factory_forecast.py`) that the GUI does not
+read yet.
+
+The cost card shows what the day's energy and power use costs: the energy
+(kWh at each quarter's price) and the power fee on the day's peak (kW). The
+fixed monthly fee is not in its sum; click the card for the full breakdown.
 
 On top of the spot price come the fees of a mock SE3 business tariff
 (`MOCK_SE3_TARIFF` in `schedule_optimizer/tariff.py`, excl. VAT):

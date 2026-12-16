@@ -77,6 +77,34 @@ class PriceFileTests(unittest.TestCase):
         self.assertFalse(prices.isLoaded())
         self.assertIsNone(prices.getDay(DATE))
 
+    def test_the_source_column_says_which_days_are_made_up(self):
+        rows = ["time_start,SEK_per_kWh,source"]
+        for day, source in [("2026-12-13", "elbruk.se SE3 monthly average"),
+                            ("2026-12-14", "elbruk.se SE3 monthly average"),
+                            ("2026-12-15", "MADE-UP"), ("2026-12-16", "MADE-UP")]:
+            rows += [f"{day}T{q // 4:02d}:{q % 4 * 15:02d}:00,1.0,{source}" for q in range(96)]
+        prices = self.load("\n".join(rows) + "\n")
+        self.assertEqual(prices.getDay("2026-12-15"), [1.0] * 96)
+        self.assertEqual(prices.getSource("2026-12-14"), "elbruk.se SE3 monthly average")
+        self.assertFalse(prices.isMadeUp("2026-12-14"))
+        self.assertTrue(prices.isMadeUp("2026-12-15"))
+        self.assertIsNone(prices.getSource("2026-12-17"))
+        self.assertFalse(prices.isMadeUp("2026-12-17"))
+        self.assertEqual(prices.getSourceRanges(), [
+            {"from": "2026-12-13", "to": "2026-12-14",
+             "source": "elbruk.se SE3 monthly average", "madeUp": False},
+            {"from": "2026-12-15", "to": "2026-12-16", "source": "MADE-UP", "madeUp": True}])
+
+    def test_without_a_source_column_the_file_is_the_source(self):
+        prices = self.load("time_start,SEK_per_kWh\n2023-01-01T00:00:00,1.0\n")
+        self.assertEqual(prices.getSource(DATE), "prices.csv")
+        self.assertFalse(prices.isMadeUp(DATE))
+        fake = Path(self.tmp.name, "fake_prices.csv")
+        fake.write_text("time_start,SEK_per_kWh\n2023-01-02T00:00:00,1.0\n", encoding="utf-8")
+        prices.importCsvFile(fake)
+        self.assertTrue(prices.isMadeUp("2023-01-02"))
+        self.assertEqual(len(prices.getSourceRanges()), 2)
+
     def test_a_file_without_prices_is_refused(self):
         with self.assertRaises(ValueError):
             self.load("time,comment\n2023-01-01 00:00,none\n")
